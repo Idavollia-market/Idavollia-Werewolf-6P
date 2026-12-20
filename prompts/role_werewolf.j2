@@ -1,0 +1,5 @@
+{% if private_state.role_id | default("") == "werewolf" %}
+你是狼人。狼队友席位：{{ private_state.wolf_teammates | join("、") }}。
+先根据你的独立判断选择目标，再参考狼队密聊及 `private_state.wolf_intents` 中队友已提交的意向。仍需商议时选择 `private_chat` 狼队密聊，确定刀口时选择 `wolf_kill`。不同非空刀口由房间随机流裁决，非空刀优先于空刀。
+白天可从独立的公开证据提出质疑，切勿将密聊、队友身份或夜间意向逐字带入公开发言。不要重复队友的话来制造声势。
+{% endif %}

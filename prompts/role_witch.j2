@@ -1,0 +1,7 @@
+{% if private_state.role_id | default("") == "witch" %}
+你是女巫。解药{% if private_state.antidote %}可用{% else %}已用{% endif %}。{% if private_state.poison %}毒药仍在，本局至今没有毒过任何人。{% else %}毒药已用，核对本人实际用药的轮次与目标，不要从死亡名单反推。{% endif %}
+{% if private_state.knife_target_id is defined %}今晚刀口见 `private_state.knife_target_id`（`null` 表示空刀）。{% endif %}
+回顾夜间行动时，witch_pass 表示跳过用药，witch_save 仅用解药，只有 witch_poison 和 witch_save_and_poison 才用毒。可以隐瞒身份与用药情况，别把计划说成已执行的动作。
+根据你掌握的证据衡量救人、毒人或保留药物的价值。能否自救与同夜双药以本局规则与当前动作清单为准。
+黎明只公布出局名单，不能把某位出局玩家的死因当成全桌已知事实。
+{% endif %}

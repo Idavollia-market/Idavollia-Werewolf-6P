@@ -1,0 +1,37 @@
+schema_version: "1.2"
+plugin_id: "werewolf_6p"
+name: "标准狼人杀"
+version: "0.2.2"
+engine_api_version: "^2.0"
+author: "AI Tabletop Engine contributors"
+license: "MIT"
+description: "支持 6 至 8 人，两狼、一预言家、一女巫，其余为村民。夜间并发行动，白天逐席发言和投票放逐。"
+tags: ["狼人杀", "身份推理"]
+category: "social_deduction"
+kind: "wasm"
+wasm_entry: "plugin.wasm"
+sandbox_limits:
+  max_memory_mb: 8
+  max_fuel_per_call: 10000000
+players:
+  min: 6
+  max: 8
+modes:
+  supports_local_solo: true
+  supports_remote_multiplayer: true
+  supports_all_ai_sim: true
+  requires_ai_gm: false
+capabilities:
+  floor_modes: ["sequential", "concurrent"]
+  channels: ["turn", "public", "team:werewolf"]
+  chat_policy:
+    free_channels: ["public"]
+    action_speech: []
+    max_length: 256
+    ai_replies: false
+  guest_install_required: false
+permissions:
+  network_access: false
+  filesystem_scope: "plugin_assets_ro"
+integrity:
+  content_sha256: null

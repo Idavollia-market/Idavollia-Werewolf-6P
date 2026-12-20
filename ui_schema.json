@@ -1,0 +1,101 @@
+{
+  "schema_version": "1.2",
+  "phase_labels": {
+    "night": "夜幕降临",
+    "night_witch": "女巫行动",
+    "day_speech": "白天发言",
+    "day_vote": "白天投票",
+    "day_pk_speech": "平票发言",
+    "day_pk_vote": "平票投票",
+    "finished": "对局结束"
+  },
+  "rules_guide": {
+    "title": "怎么玩《标准狼人杀》",
+    "sections": [
+      {
+        "heading": "昼夜流程",
+        "paragraphs": [
+          "夜间狼人商议并选择袭击目标，预言家查验一人，随后女巫决定是否用药。天亮公布昨夜出局情况。",
+          "白天存活玩家按顺序发言，再投票放逐。最高票唯一时该玩家出局。最高票平票时，由候选人发言，再在候选人中投票。达到房间设定的 PK 上限仍然平票，当天无人被放逐。"
+        ]
+      },
+      {
+        "heading": "角色",
+        "paragraphs": [
+          "本游戏支持 6 至 8 人。每局有两名狼人、一名预言家和一名女巫，其余席位为村民。狼人夜间可以使用阵营聊天。村民通过白天的发言和投票找出狼人。",
+          "预言家每夜可查验另一名存活玩家是否为狼人。女巫各有一瓶解药和毒药，分别用来救下被狼人袭击的人和毒杀一人。能否自救、同夜用双药以及狼人能否空刀，由房间设置决定。"
+        ]
+      },
+      {
+        "heading": "胜负",
+        "paragraphs": [
+          "两名狼人都出局时，好人获胜。默认采用屠边规则，村民或神职任一组全部出局时狼人获胜。若开局设为屠城，则要所有好人都出局，狼人才能获胜。"
+        ]
+      }
+    ]
+  },
+  "components": [
+    { "component": "table_scene" },
+    {
+      "component": "target_selector",
+      "action_types": ["wolf_kill", "seer_check", "witch_poison", "witch_save_and_poison", "vote"]
+    },
+    { "component": "secret_drawer" }
+  ],
+  "assets": {
+    "cover": "assets/council-cover.webp",
+    "table": "assets/council-table.webp",
+    "avatar": "assets/villager-avatar.webp",
+    "images": {
+      "role-villager": "assets/role-villager.webp",
+      "role-werewolf": "assets/role-werewolf.webp",
+      "role-seer": "assets/role-seer.webp",
+      "role-witch": "assets/role-witch.webp",
+      "dock_surface": "assets/dock/surface.svg",
+      "dock_hover": "assets/dock/hover.svg",
+      "dock_pressed": "assets/dock/pressed.svg",
+      "dock_wolf_kill": "assets/dock/wolf-kill.svg",
+      "dock_seer_check": "assets/dock/seer-check.svg",
+      "dock_witch_save": "assets/dock/witch-save.svg",
+      "dock_witch_poison": "assets/dock/witch-poison.svg",
+      "dock_witch_save_and_poison": "assets/dock/witch-save-and-poison.svg",
+      "dock_witch_pass": "assets/dock/witch-pass.svg",
+      "dock_vote": "assets/dock/vote.svg"
+    }
+  },
+  "action_dock": {
+    "surface": {
+      "background": "dock_surface",
+      "opacity": 0.86
+    },
+    "font": {
+      "family": "sans_serif",
+      "size": 15,
+      "weight": 600,
+      "color": "#F2F3FF",
+      "shadow": "dark"
+    },
+    "button": {
+      "background_color": "#39456F",
+      "hover_background": "dock_hover",
+      "pressed_background": "dock_pressed",
+      "opacity": 0.88,
+      "radius": 22,
+      "layout": "icon_left",
+      "icon_size": 21
+    },
+    "actions": {
+      "wolf_kill": { "icon": "dock_wolf_kill" },
+      "seer_check": { "icon": "dock_seer_check" },
+      "witch_save": { "icon": "dock_witch_save" },
+      "witch_poison": { "icon": "dock_witch_poison" },
+      "witch_save_and_poison": { "icon": "dock_witch_save_and_poison" },
+      "witch_pass": { "icon": "dock_witch_pass" },
+      "vote": { "icon": "dock_vote" }
+    },
+    "confirm": {
+      "background_color": "#CAD9FF",
+      "opacity": 0.78
+    }
+  }
+}

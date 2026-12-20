@@ -1,0 +1,998 @@
+//! 狼人杀原生确定性测试
+//!
+//! 职责：
+//!   1. 用同一套 ABI 验证并发夜间裁决、PK、药水与胜负边界。
+//!   2. 对照各权限的事件范围、可用动作与投影检查信息隔离。
+
+use plugin_sdk::{AtpPlugin, PluginRng, abi::*};
+use serde_json::{Value, json};
+
+use super::{
+    WerewolfGame,
+    state::{Board, Stage},
+};
+
+const IDS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+
+struct Seeded(u64);
+
+impl PluginRng for Seeded {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+        self.0
+    }
+}
+
+struct Fixed(u64);
+
+impl PluginRng for Fixed {
+    fn next_u64(&mut self) -> u64 {
+        self.0
+    }
+}
+
+fn request(config: Value) -> InitGameInput {
+    InitGameInput {
+        room_id: "测试房间".into(),
+        config,
+        rng_seed: 42,
+        players: IDS
+            .into_iter()
+            .enumerate()
+            .rev()
+            .map(|(seat, id)| RoomPlayer {
+                id: id.into(),
+                seat_no: (seat + 1) as u32,
+                display_name: format!("席位 {}", seat + 1),
+                player_type: PlayerType::Ai,
+            })
+            .collect(),
+    }
+}
+
+fn action(kind: &str, payload: Value) -> GameAction {
+    GameAction {
+        action_type: kind.into(),
+        payload,
+        client_req_id: None,
+        expected_phase_seq: None,
+    }
+}
+
+struct Game(PluginState);
+
+impl Game {
+    fn new(config: Value) -> Self {
+        // 59 对 2 到 6 取余均命中洗牌位置，固定身份顺序便于写出完整对局。
+        Self(
+            WerewolfGame
+                .init_game(request(config), &mut Fixed(59))
+                .unwrap()
+                .state,
+        )
+    }
+
+    fn board(&self) -> Board {
+        Board::decode(self.0.data.clone()).unwrap()
+    }
+
+    fn check(&self, actor: &str, action: GameAction) -> ValidationResult {
+        WerewolfGame
+            .validate_action(ValidateActionInput {
+                state: self.0.data.clone(),
+                actor_id: actor.into(),
+                action,
+            })
+            .unwrap()
+    }
+
+    fn reject(&self, actor: &str, kind: &str, payload: Value, reason: &str) {
+        let action = action(kind, payload);
+        match self.check(actor, action.clone()) {
+            ValidationResult::Invalid { code, hint, .. } => {
+                assert_eq!(code, reason);
+                assert!(hint.unwrap().chars().any(|c| !c.is_ascii()));
+            }
+            ValidationResult::Valid => panic!("非法动作通过了校验：{reason}"),
+        }
+        let error = WerewolfGame
+            .apply_action(
+                ApplyActionInput {
+                    state: self.0.clone(),
+                    actor_id: actor.into(),
+                    action,
+                },
+                &mut Fixed(59),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, reason);
+    }
+
+    fn apply(&mut self, actor: &str, action: GameAction) -> ApplyActionOutput {
+        assert_eq!(self.check(actor, action.clone()), ValidationResult::Valid);
+        let output = WerewolfGame
+            .apply_action(
+                ApplyActionInput {
+                    state: self.0.clone(),
+                    actor_id: actor.into(),
+                    action,
+                },
+                &mut Fixed(59),
+            )
+            .unwrap();
+        self.0 = output.state.clone();
+        output
+    }
+
+    fn target(&mut self, actor: &str, kind: &str, target: Option<&str>) -> Vec<NewEvent> {
+        self.apply(actor, action(kind, json!({"target_id": target})))
+            .events
+    }
+
+    fn witch(&mut self, kind: &str) -> Vec<NewEvent> {
+        self.apply("f", action(kind, json!({}))).events
+    }
+
+    fn night(&mut self, first: Option<&str>, second: Option<&str>) -> Vec<NewEvent> {
+        self.target("a", "wolf_kill", first);
+        assert_eq!(self.0.phase.name, "night");
+        self.target("e", "seer_check", Some("a"));
+        assert_eq!(self.0.phase.name, "night");
+        self.target("b", "wolf_kill", second)
+    }
+
+    fn finish_speeches(&mut self) {
+        while let Some(actor) = self.0.phase.active_speaker_id.clone() {
+            let old_phase = self.0.phase.name.clone();
+            let outcome = self.fallback(&actor).expect("发言席始终有过麦动作");
+            if self.0.phase.name == old_phase {
+                assert!(outcome.reenter_phase);
+            }
+        }
+    }
+
+    fn votes(&mut self, votes: &[(&str, Option<&str>)]) -> Vec<NewEvent> {
+        let mut events = Vec::new();
+        for &(actor, target) in votes {
+            events.extend(self.target(actor, "vote", target));
+        }
+        events
+    }
+
+    fn fallback(&mut self, actor: &str) -> Option<ApplyActionOutput> {
+        WerewolfGame
+            .get_fallback_action(FallbackActionInput {
+                state: self.0.clone(),
+                actor_id: actor.into(),
+            })
+            .unwrap()
+            .map(|action| self.apply(actor, action))
+    }
+
+    fn viewer(&self, actor: &str, access: ViewerAccess) -> ViewerContext {
+        let identity = self.0.identities.get(actor);
+        ViewerContext {
+            viewer_id: actor.into(),
+            access,
+            role_id: identity.and_then(|i| i.role_id.clone()),
+            team_id: identity.and_then(|i| i.team_id.clone()),
+        }
+    }
+
+    fn view(&self, actor: &str, access: ViewerAccess) -> ProjectedView {
+        let viewer = self.viewer(actor, access);
+        let view = WerewolfGame
+            .project_view(ProjectViewInput {
+                state: self.0.clone(),
+                viewer: viewer.clone(),
+            })
+            .unwrap();
+        assert!(
+            WerewolfGame
+                .query_agent_context(QueryAgentContextInput {
+                    state: self.0.clone(),
+                    viewer,
+                    query: AgentQuery::Describe,
+                })
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(view.viewer_id, actor);
+        view
+    }
+}
+
+#[test]
+fn seed_and_seat_order_produce_identical_opening() {
+    let mut first = Seeded(42);
+    let mut second = Seeded(42);
+    let one = WerewolfGame
+        .init_game(request(json!({})), &mut first)
+        .unwrap();
+    let mut explicit = request(json!({
+        "witch_allow_self_save": false, "witch_allow_double_potion": false,
+        "allow_wolf_empty_kill": true, "victory_mode": "slaughter_side", "max_pk_rounds": 1,
+    }));
+    explicit.players.reverse();
+    explicit.players.push(RoomPlayer {
+        id: "gm".into(),
+        seat_no: 7,
+        display_name: "主持人".into(),
+        player_type: PlayerType::Gm,
+    });
+    let two = WerewolfGame.init_game(explicit, &mut second).unwrap();
+    assert_eq!(one, two);
+    assert_eq!(first.0, second.0);
+    assert_eq!(one.state.phase.floor_mode, FloorMode::Concurrent);
+    let seats = one.state.data["seats"].as_array().unwrap();
+    assert_eq!(
+        seats
+            .iter()
+            .map(|seat| seat["seat_no"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        (1..=6).collect::<Vec<_>>()
+    );
+    for (role, count) in [("werewolf", 2), ("villager", 2), ("seer", 1), ("witch", 1)] {
+        assert_eq!(
+            one.state
+                .identities
+                .values()
+                .filter(|identity| identity.role_id.as_deref() == Some(role))
+                .count(),
+            count
+        );
+    }
+    for config in [
+        json!({"max_pk_rounds": 0}),
+        json!({"max_pk_rounds": 3}),
+        json!({"victory_mode": "parity"}),
+        json!({"allow_wolf_empty_kill": 1}),
+    ] {
+        assert_eq!(
+            WerewolfGame
+                .init_game(request(config), &mut Fixed(59))
+                .unwrap_err()
+                .code,
+            "invalid_config"
+        );
+    }
+}
+
+#[test]
+fn player_count_controls_villagers_and_rejects_out_of_range_rosters() {
+    for count in 5..=9 {
+        let mut input = request(json!({}));
+        input.players.truncate(count);
+        for seat_no in 7..=count {
+            input.players.push(RoomPlayer {
+                id: format!("p{seat_no}"),
+                seat_no: seat_no as u32,
+                display_name: format!("席位 {seat_no}"),
+                player_type: PlayerType::Ai,
+            });
+        }
+        let result = WerewolfGame.init_game(input, &mut Seeded(42));
+        if count == 5 || count == 9 {
+            assert_eq!(result.unwrap_err().code, "invalid_players");
+            continue;
+        }
+
+        let opening = result.unwrap();
+        let board = Board::decode(opening.state.data).unwrap();
+        assert_eq!(board.seats.len(), count);
+        assert_eq!(opening.state.identities.len(), count);
+        assert_eq!(opening.events.len(), count + 1);
+        for (role, expected) in [
+            ("werewolf", 2),
+            ("seer", 1),
+            ("witch", 1),
+            ("villager", count - 4),
+        ] {
+            assert_eq!(
+                board
+                    .roles
+                    .values()
+                    .filter(|assigned| assigned.id() == role)
+                    .count(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_zero_seat_no() {
+    let mut input = request(json!({}));
+    input.players[0].seat_no = 0;
+    assert_eq!(
+        WerewolfGame
+            .init_game(input, &mut Fixed(59))
+            .unwrap_err()
+            .code,
+        "invalid_players"
+    );
+}
+
+#[test]
+fn split_wolf_intents_resolve_identically_in_any_arrival_order() {
+    let mut forward = Game::new(json!({}));
+    let mut reverse = Game::new(json!({}));
+    forward.night(Some("c"), Some("d"));
+    reverse.target("b", "wolf_kill", Some("d"));
+    reverse.target("a", "wolf_kill", Some("c"));
+    reverse.target("e", "seer_check", Some("a"));
+    assert_eq!(forward.0, reverse.0);
+    assert_eq!(forward.board().night.knife.as_deref(), Some("d"));
+}
+
+#[test]
+fn empty_wolf_intent_obeys_config_and_yields_to_non_empty_intent() {
+    let mut enabled = Game::new(json!({}));
+    enabled.night(None, Some("c"));
+    assert_eq!(enabled.board().night.knife.as_deref(), Some("c"));
+    let mut disabled = Game::new(json!({"allow_wolf_empty_kill": false}));
+    disabled.reject(
+        "a",
+        "wolf_kill",
+        json!({"target_id": null}),
+        "empty_kill_disabled",
+    );
+    disabled.fallback("a").unwrap();
+    assert_eq!(disabled.board().night.kills["a"].as_deref(), Some("c"));
+    assert!(disabled.fallback("a").is_none());
+}
+
+#[test]
+fn witch_double_potion_consumes_both_and_dawn_does_not_publish_causes() {
+    let mut disabled = Game::new(json!({}));
+    disabled.night(Some("c"), Some("c"));
+    disabled.reject(
+        "f",
+        "witch_save_and_poison",
+        json!({"target_id": "d"}),
+        "double_potion_disabled",
+    );
+    disabled.witch("witch_save");
+    assert!(!disabled.board().antidote);
+    assert!(disabled.board().poison);
+    assert!(disabled.board().dawn_deaths.is_empty());
+
+    let mut enabled = Game::new(json!({"witch_allow_double_potion": true}));
+    enabled.night(Some("c"), Some("c"));
+    let events = enabled.target("f", "witch_save_and_poison", Some("d"));
+    assert!(!enabled.board().antidote && !enabled.board().poison);
+    assert!(enabled.board().alive.contains("c"));
+    assert_eq!(enabled.board().dawn_deaths, ["d"]);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].visibility, VisibilityScope::Public);
+    assert_eq!(
+        events[0].payload,
+        json!({"round_num": 1, "deaths": ["d"], "peaceful": false})
+    );
+    assert_eq!(enabled.0.phase.active_speaker_id.as_deref(), Some("e"));
+    let day = enabled.view("e", ViewerAccess::Player);
+    let offer = day
+        .allowed_actions
+        .iter()
+        .find(|offer| offer.action_type == "speak")
+        .unwrap();
+    assert_eq!(offer.payload_schema["x-channel"], "turn");
+}
+
+#[test]
+fn witch_self_save_and_combination_require_the_self_save_setting() {
+    let mut disabled = Game::new(json!({"witch_allow_double_potion": true}));
+    disabled.night(Some("f"), Some("f"));
+    disabled.reject("f", "witch_save", json!({}), "self_save_disabled");
+    disabled.reject(
+        "f",
+        "witch_save_and_poison",
+        json!({"target_id": "c"}),
+        "self_save_disabled",
+    );
+    disabled.witch("witch_pass");
+    assert!(!disabled.board().alive.contains("f"));
+    assert!(disabled.board().antidote);
+
+    let mut enabled =
+        Game::new(json!({"witch_allow_self_save": true, "witch_allow_double_potion": true}));
+    enabled.night(Some("f"), Some("f"));
+    enabled.target("f", "witch_save_and_poison", Some("c"));
+    assert!(enabled.board().alive.contains("f"));
+    assert_eq!(enabled.board().dawn_deaths, ["c"]);
+}
+
+#[test]
+fn second_night_keeps_seats_and_distinguishes_passing_from_poisoning() {
+    // 2、3 号狼人，4 号预言家，5 号女巫。首夜救 1 号，白天放逐 2 号。
+    let mut game = Game(
+        WerewolfGame
+            .init_game(request(json!({})), &mut Seeded(799))
+            .unwrap()
+            .state,
+    );
+    game.target("c", "wolf_kill", None);
+    game.target("d", "seer_check", Some("b"));
+    game.target("b", "wolf_kill", Some("a"));
+    game.apply("e", action("witch_save", json!({})));
+    game.finish_speeches();
+    for actor in IDS {
+        game.target(actor, "vote", Some("b"));
+    }
+    game.target("d", "seer_check", Some("a"));
+    game.target("c", "wolf_kill", Some("d"));
+    let witch = game.view("e", ViewerAccess::Player);
+    assert!(witch.private_state.get("knife_target_id").is_none());
+    let poison = witch
+        .allowed_actions
+        .iter()
+        .find(|a| a.action_type == "witch_poison")
+        .unwrap();
+    assert_eq!(
+        poison.payload_schema["properties"]["target_id"]["enum"],
+        json!(["a", "c", "d", "f", "e"])
+    );
+
+    for use_poison in [false, true] {
+        let mut branch = Game(game.0.clone());
+        if use_poison {
+            branch.target("e", "witch_poison", Some("c"));
+        } else {
+            branch.apply("e", action("witch_pass", json!({})));
+        }
+        let view = branch.view("e", ViewerAccess::Player);
+        assert_eq!(view.players, witch.players);
+        assert_eq!(view.players[2].actor_id, "c");
+        assert_eq!(view.players[2].seat_no, 3);
+        assert_eq!(view.players[3].actor_id, "d");
+        assert_eq!(view.players[3].seat_no, 4);
+        assert_eq!(view.private_state["poison"], !use_poison);
+        assert_eq!(
+            view.public_state["last_dawn"]["deaths"],
+            if use_poison {
+                json!(["c", "d"])
+            } else {
+                json!(["d"])
+            }
+        );
+        if !use_poison {
+            assert_eq!(view.public_state["alive_ids"], json!(["a", "c", "e", "f"]));
+        }
+        let other = branch.view("a", ViewerAccess::Player);
+        assert_eq!(other.public_state, view.public_state);
+        assert!(other.private_state.get("poison").is_none());
+    }
+}
+
+#[test]
+fn witch_with_spent_antidote_receives_no_knife_and_dead_witch_is_skipped() {
+    for survives in [true, false] {
+        let mut game = Game::new(json!({}));
+        game.night(Some(if survives { "c" } else { "f" }), None);
+        game.witch(if survives { "witch_save" } else { "witch_pass" });
+        game.finish_speeches();
+        let living: Vec<_> = game.board().alive.into_iter().collect();
+        for actor in &living {
+            game.fallback(actor).unwrap();
+        }
+        let events = game.night(Some("d"), None);
+        assert!(events.iter().all(|event| event.event_type != "witch_knife"));
+        assert!(
+            game.view("f", ViewerAccess::Player)
+                .private_state
+                .get("knife_target_id")
+                .is_none()
+        );
+        if survives {
+            assert_eq!(game.board().stage, Stage::NightWitch);
+            game.reject("f", "witch_save", json!({}), "antidote_spent");
+        } else {
+            assert_eq!(game.board().stage, Stage::DaySpeech);
+            assert_eq!(game.board().dawn_deaths, ["d"]);
+        }
+    }
+}
+
+#[test]
+fn tie_limits_speeches_and_pk_voters_then_exiles_unique_leader() {
+    let mut game = Game::new(json!({}));
+    game.night(None, None);
+    game.witch("witch_pass");
+    assert_eq!(game.0.phase.active_speaker_id.as_deref(), Some("a"));
+    game.finish_speeches();
+    assert_eq!(game.0.phase.floor_mode, FloorMode::Concurrent);
+    let early = game.target("a", "vote", Some("c"));
+    assert!(early.is_empty());
+    assert!(
+        game.view("b", ViewerAccess::Player)
+            .public_state
+            .get("vote_tallies")
+            .is_none()
+    );
+    game.votes(&[
+        ("b", Some("c")),
+        ("c", Some("d")),
+        ("d", Some("d")),
+        ("e", None),
+        ("f", None),
+    ]);
+    assert_eq!(game.board().stage, Stage::DayPkSpeech);
+    let spectator = game.view("observer", ViewerAccess::Spectator);
+    let [UiDirective::TableScene { seats, .. }] = spectator.ui_directives.as_slice() else {
+        panic!("普通观战者应只收到圆桌指令");
+    };
+    assert_eq!(
+        seats
+            .iter()
+            .filter(|seat| {
+                seat.badges
+                    .iter()
+                    .any(|badge| badge.label == "PK" && badge.tone == BadgeTone::Neutral)
+            })
+            .map(|seat| seat.actor_id.as_str())
+            .collect::<Vec<_>>(),
+        game.board()
+            .day
+            .pk_candidates
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(game.0.phase.active_speaker_id.as_deref(), Some("c"));
+    assert_eq!(game.board().day.speaker_order, ["c", "d"]);
+    game.finish_speeches();
+    game.reject("c", "vote", json!({"target_id": "d"}), "not_actionable");
+    game.reject("a", "vote", json!({"target_id": "b"}), "pk_target");
+    game.votes(&[
+        ("a", Some("c")),
+        ("b", Some("c")),
+        ("e", Some("d")),
+        ("f", None),
+    ]);
+    assert_eq!(game.board().stage, Stage::Night);
+    assert_eq!(game.board().day.exiled.as_deref(), Some("c"));
+    assert!(!game.board().alive.contains("c"));
+    assert_eq!(game.board().day.tallies.len(), 2);
+    let spectator = game.view("observer", ViewerAccess::Spectator);
+    assert!(
+        spectator.public_state["summary"]
+            .as_str()
+            .unwrap()
+            .contains("放逐")
+    );
+}
+
+#[test]
+fn full_table_tie_and_repeated_pk_end_in_peace_at_configured_limit() {
+    for max in [1, 2] {
+        let mut game = Game::new(json!({"max_pk_rounds": max}));
+        game.night(None, None);
+        game.witch("witch_pass");
+        game.finish_speeches();
+        let votes = [
+            ("a", Some("b")),
+            ("b", Some("c")),
+            ("c", Some("d")),
+            ("d", Some("e")),
+            ("e", Some("f")),
+            ("f", Some("a")),
+        ];
+        game.votes(&votes);
+        assert_eq!(game.board().day.pk_candidates, IDS);
+        for round in 1..=max {
+            assert_eq!(game.board().day.pk_round, round);
+            game.finish_speeches();
+            assert!(IDS.iter().all(|actor| game.board().must_act(actor)));
+            let events = game.votes(&votes);
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|event| event.event_type == "peaceful_day"),
+                round == max
+            );
+        }
+        assert_eq!(game.board().stage, Stage::Night);
+        assert_eq!(game.board().round, 2);
+        assert_eq!(game.board().alive.len(), 6);
+        assert_eq!(game.board().day.tallies.len(), max as usize + 1);
+        game.night(None, None);
+        game.witch("witch_pass");
+        assert_eq!(game.0.phase.active_speaker_id.as_deref(), Some("b"));
+    }
+}
+
+#[test]
+fn pk_abstention_resolves_without_another_pk() {
+    let mut game = Game::new(json!({"max_pk_rounds": 2}));
+    game.night(None, None);
+    game.witch("witch_pass");
+    game.finish_speeches();
+    game.votes(&[
+        ("a", Some("c")),
+        ("b", Some("d")),
+        ("c", None),
+        ("d", None),
+        ("e", None),
+        ("f", None),
+    ]);
+    game.finish_speeches();
+    let events = game.votes(&[("a", None), ("b", None), ("e", None), ("f", None)]);
+    assert!(
+        events
+            .iter()
+            .any(|event| event.event_type == "peaceful_day")
+    );
+    assert_eq!(game.board().stage, Stage::Night);
+    assert_eq!(game.board().alive.len(), 6);
+}
+
+#[test]
+fn victory_modes_use_the_configured_survivor_groups() {
+    for (mode, eliminated, expected) in [
+        (
+            "slaughter_side",
+            &["c", "d"][..],
+            Some(("werewolf", "villagers_eliminated")),
+        ),
+        (
+            "slaughter_side",
+            &["e", "f"][..],
+            Some(("werewolf", "powers_eliminated")),
+        ),
+        (
+            "slaughter_side",
+            &["a", "b"][..],
+            Some(("good", "wolves_eliminated")),
+        ),
+        ("eliminate_all", &["c", "d"][..], None),
+        ("eliminate_all", &["e", "f"][..], None),
+        (
+            "eliminate_all",
+            &["c", "d", "e", "f"][..],
+            Some(("werewolf", "good_eliminated")),
+        ),
+        (
+            "eliminate_all",
+            &["a", "b", "c", "d"][..],
+            Some(("good", "wolves_eliminated")),
+        ),
+    ] {
+        let mut board = Game::new(json!({"victory_mode": mode})).board();
+        for id in eliminated {
+            board.alive.remove(*id);
+        }
+        let victory = WerewolfGame
+            .check_victory(CheckVictoryInput {
+                state: board.encode().unwrap(),
+            })
+            .unwrap();
+        assert_eq!(
+            victory
+                .as_ref()
+                .map(|v| (v.winning_teams[0].as_str(), v.reason.as_str())),
+            expected
+        );
+    }
+}
+
+#[test]
+fn dawn_checks_victory_and_roles_only_become_public_at_terminal_state() {
+    let mut game = Game::new(json!({}));
+    game.night(Some("d"), Some("d"));
+    assert!(
+        game.view("a", ViewerAccess::Spectator)
+            .public_state
+            .get("revealed_roles")
+            .is_none()
+    );
+    let events = game.target("f", "witch_poison", Some("c"));
+    assert_eq!(game.board().stage, Stage::Finished);
+    assert_eq!(events[0].payload["deaths"], json!(["c", "d"]));
+    assert_eq!(events[1].event_type, "roles_revealed");
+    let view = game.view("a", ViewerAccess::Spectator);
+    assert_eq!(view.public_state["revealed_roles"]["e"], "seer");
+    assert_eq!(
+        view.public_state["victory"]["reason"],
+        "villagers_eliminated"
+    );
+    let [
+        UiDirective::TableScene {
+            center_note,
+            seats,
+            zones,
+        },
+    ] = view.ui_directives.as_slice()
+    else {
+        panic!("普通观战者应只收到圆桌指令");
+    };
+    assert!(zones.is_empty());
+    assert!(center_note.is_none());
+    let summary = view.public_state["summary"].as_str().unwrap();
+    assert!(summary.contains("狼人阵营获胜"));
+    assert!(summary.contains("黎明"));
+    assert_eq!(seats.iter().filter(|seat| seat.dimmed).count(), 2);
+    assert!(seats.iter().filter(|seat| seat.dimmed).all(|seat| {
+        seat.badges
+            .iter()
+            .any(|badge| badge.label == "出局" && badge.tone == BadgeTone::Danger)
+    }));
+    assert!(seats.iter().all(|seat| seat.shown.len() == 1));
+    assert!(game.fallback("a").is_none());
+}
+
+#[test]
+fn views_and_private_events_respect_role_and_access() {
+    let init = WerewolfGame
+        .init_game(request(json!({})), &mut Fixed(59))
+        .unwrap();
+    for (id, event) in IDS.iter().zip(init.events.iter().skip(1)) {
+        assert_eq!(
+            event.visibility,
+            VisibilityScope::Players {
+                targets: vec![(*id).into()]
+            }
+        );
+    }
+    let mut game = Game(init.state);
+    let chat = "密聊：先比较两个白天的票型。";
+    let wolf = game.view("a", ViewerAccess::Player);
+    let offer = wolf
+        .allowed_actions
+        .iter()
+        .find(|offer| offer.action_type == "private_chat")
+        .unwrap();
+    assert_eq!(offer.payload_schema["x-channel"], "team");
+    assert!(
+        !game
+            .view("c", ViewerAccess::Player)
+            .allowed_actions
+            .iter()
+            .any(|offer| offer.action_type == "private_chat")
+    );
+    for _ in 0..2 {
+        let output = game.apply("a", action("private_chat", json!({"content": chat})));
+        assert_eq!(
+            output.events[0].visibility,
+            VisibilityScope::Teams {
+                targets: vec!["werewolf".into()]
+            }
+        );
+    }
+    game.reject("a", "private_chat", json!({"content": chat}), "chat_limit");
+    let found = game.target("e", "seer_check", Some("a"));
+    assert_eq!(
+        found[0].visibility,
+        VisibilityScope::Players {
+            targets: vec!["e".into()]
+        }
+    );
+    assert_eq!(found[0].payload["is_wolf"], true);
+    game.target("a", "wolf_kill", Some("c"));
+    let knife = game.target("b", "wolf_kill", None);
+    assert_eq!(
+        knife[0].visibility,
+        VisibilityScope::Teams {
+            targets: vec!["werewolf".into()]
+        }
+    );
+    assert_eq!(
+        knife[1].visibility,
+        VisibilityScope::Players {
+            targets: vec!["f".into()]
+        }
+    );
+    assert_eq!(knife[1].payload["target_id"], "c");
+    assert!(game.0.phase.active_speaker_id.is_none());
+
+    let spectator = game.view("a", ViewerAccess::Spectator);
+    assert_eq!(spectator.private_state, json!({}));
+    assert!(spectator.allowed_actions.is_empty());
+    let [
+        public_table @ UiDirective::TableScene {
+            center_note,
+            seats,
+            zones,
+        },
+    ] = spectator.ui_directives.as_slice()
+    else {
+        panic!("普通观战者应只收到圆桌指令");
+    };
+    assert!(center_note.is_none());
+    assert_eq!(spectator.public_state["summary"], "6 人存活");
+    assert!(zones.is_empty());
+    assert_eq!(seats.len(), IDS.len());
+    assert!(seats.iter().all(|seat| seat.status == "存活"
+        && seat.shown.is_empty()
+        && seat.badges.is_empty()
+        && seat.concealed == 0
+        && seat.back_asset.is_none()
+        && seat.token_asset.is_none()
+        && !seat.dimmed));
+    for id in IDS {
+        let view = game.view(id, ViewerAccess::Player);
+        assert_eq!(view.public_state, spectator.public_state);
+        assert_eq!(view.ui_directives.first(), Some(public_table));
+        assert!(view.active_speaker_id.is_none());
+        let card_ids: Vec<_> = view
+            .ui_directives
+            .iter()
+            .filter_map(|ui| match ui {
+                UiDirective::SecretDrawer {
+                    entries,
+                    press_to_reveal: true,
+                } => Some(entries),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|entry| entry.asset_id.clone())
+            .collect();
+        let role = view.private_state["role_id"].as_str().unwrap();
+        assert_eq!(card_ids, [format!("role-{role}")]);
+        assert!(!spectator.public_state.to_string().contains(&card_ids[0]));
+        assert_eq!(
+            view.private_state.get("dialogue_history").is_some(),
+            matches!(id, "a" | "b")
+        );
+        assert_eq!(view.private_state.get("seer_checks").is_some(), id == "e");
+        assert_eq!(
+            view.private_state.get("knife_target_id").is_some(),
+            id == "f"
+        );
+        assert_eq!(view.allowed_actions.is_empty(), id != "f");
+        assert_eq!(view.phase, if id == "f" { "night_witch" } else { "night" });
+        assert_eq!(
+            serde_json::to_string(&view).unwrap().contains(chat),
+            matches!(id, "a" | "b")
+        );
+    }
+    assert_eq!(
+        game.view("b", ViewerAccess::Player).private_state["wolf_teammates"],
+        json!(["a"])
+    );
+    assert_eq!(
+        game.view("c", ViewerAccess::Player).private_state,
+        json!({"role_id": "villager", "team_id": "good"})
+    );
+    assert_eq!(
+        game.view("e", ViewerAccess::Player).private_state["seer_checks"]["a"]["is_wolf"],
+        true
+    );
+    assert_eq!(
+        game.view("f", ViewerAccess::Player).private_state["knife_target_id"],
+        "c"
+    );
+    for access in [
+        ViewerAccess::GameMaster,
+        ViewerAccess::AuthorizedSpectator,
+        ViewerAccess::AuthorizedReplay,
+    ] {
+        let view = game.view("supervisor", access);
+        assert_eq!(view.public_state, spectator.public_state);
+        assert_eq!(view.private_state["roles"]["f"], "witch");
+        assert!(view.allowed_actions.is_empty());
+        let Some(UiDirective::TableScene {
+            center_note: note,
+            seats,
+            zones,
+        }) = view.ui_directives.first()
+        else {
+            panic!("授权视角应收到圆桌指令");
+        };
+        assert!(note.is_none());
+        assert!(zones.is_empty());
+        assert!(seats.iter().all(|seat| seat.shown.is_empty()));
+        assert!(view.ui_directives.iter().any(|directive| matches!(directive, UiDirective::SecretDrawer { entries, press_to_reveal: false }
+            if entries.len() == 6 && entries.iter().any(|entry| entry.asset_id.as_deref() == Some("role-witch")))));
+    }
+    let mut spoofed = game.viewer("c", ViewerAccess::Player);
+    spoofed.role_id = Some("werewolf".into());
+    spoofed.team_id = Some("werewolf".into());
+    let view = WerewolfGame
+        .project_view(ProjectViewInput {
+            state: game.0.clone(),
+            viewer: spoofed,
+        })
+        .unwrap();
+    assert_eq!(view.private_state, json!({}));
+    assert!(view.allowed_actions.is_empty());
+}
+
+#[test]
+fn presentation_isolates_night_peek_and_emits_dawn_phase_and_elimination() {
+    let mut game = Game::new(json!({}));
+    let seer_events = game
+        .apply("e", action("seer_check", json!({"target_id": "a"})))
+        .events;
+    let seer_viewer = game.viewer("e", ViewerAccess::Player);
+    let villager_viewer = game.viewer("c", ViewerAccess::Player);
+    let spectator_viewer = game.viewer("spec", ViewerAccess::Spectator);
+
+    let filter = |events: &[NewEvent], viewer: &ViewerContext| -> Vec<GameEvent> {
+        events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| match &e.visibility {
+                VisibilityScope::Public => true,
+                VisibilityScope::Players { targets } => {
+                    viewer.access == ViewerAccess::Player && targets.contains(&viewer.viewer_id)
+                }
+                VisibilityScope::Teams { targets } => {
+                    viewer.access == ViewerAccess::Player
+                        && viewer.team_id.as_ref().is_some_and(|t| targets.contains(t))
+                }
+                _ => false,
+            })
+            .map(|(i, e)| GameEvent {
+                seq: i as u64 + 1,
+                event_type: e.event_type.clone(),
+                actor_id: e.actor_id.clone(),
+                payload: e.payload.clone(),
+                visibility: e.visibility.clone(),
+                created_at_ms: 0,
+            })
+            .collect()
+    };
+
+    let seer_pres = WerewolfGame
+        .project_presentation(ProjectPresentationInput {
+            state: game.0.clone(),
+            viewer: seer_viewer.clone(),
+            step_events: filter(&seer_events, &seer_viewer),
+        })
+        .unwrap()
+        .expect("预言家应收到查验窥视演出");
+    assert!(seer_pres.cues.iter().any(|c| {
+        c.kind == MotionKind::Peek
+            && c.face == Some(CardFace::Up)
+            && c.result.as_deref() == Some("查验：狼人")
+    }));
+
+    // 村民和普通观众收不到任何夜间查验演出。
+    for other in [&villager_viewer, &spectator_viewer] {
+        let pres = WerewolfGame
+            .project_presentation(ProjectPresentationInput {
+                state: game.0.clone(),
+                viewer: other.clone(),
+                step_events: filter(&seer_events, other),
+            })
+            .unwrap();
+        assert!(pres.is_none());
+    }
+
+    // 完成狼刀和女巫跳过，验证黎明转场与倒牌淘汰原语。
+    game.apply("a", action("wolf_kill", json!({"target_id": "c"})));
+    game.apply("b", action("wolf_kill", json!({"target_id": "c"})));
+    let dawn_events = game.apply("f", action("witch_pass", json!({}))).events;
+    let dawn_pres = WerewolfGame
+        .project_presentation(ProjectPresentationInput {
+            state: game.0.clone(),
+            viewer: villager_viewer.clone(),
+            step_events: filter(&dawn_events, &villager_viewer),
+        })
+        .unwrap()
+        .expect("天亮应收到阶段转场与倒牌演出");
+    assert!(dawn_pres.cues.iter().any(|c| c.kind == MotionKind::Phase));
+    assert!(dawn_pres.cues.iter().any(|c| {
+        c.kind == MotionKind::Eliminate
+            && c.to
+                == Some(BoardAnchor::Seat {
+                    actor_id: "c".into(),
+                })
+    }));
+}
+
+#[test]
+fn opening_projection_omits_empty_optional_fields() {
+    let game = Game::new(json!({}));
+    let wolf = game.view("a", ViewerAccess::Player);
+    assert!(wolf.public_state.get("last_dawn").is_none());
+    assert!(wolf.public_state.get("dialogue_history").is_none());
+    assert!(wolf.public_state.get("vote_tallies").is_none());
+    assert!(wolf.public_state.get("pk_candidates").is_none());
+    assert!(wolf.public_state.get("exiled_id").is_none());
+    assert!(wolf.private_state.get("dialogue_history").is_none());
+    assert!(wolf.private_state.get("wolf_intents").is_none());
+
+    let seer = game.view("e", ViewerAccess::Player);
+    assert!(seer.private_state.get("seer_checks").is_none());
+}

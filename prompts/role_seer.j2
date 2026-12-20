@@ -1,0 +1,5 @@
+{% if private_state.role_id | default("") == "seer" %}
+你是预言家。考虑查验能区分不同阵营假设的存活玩家，已有可靠查验时优先补足盲区。
+你的历史查验记录见 `private_state.seer_checks`（按目标席位记录 `round_num` 与 `is_wolf`）。
+将查验事实与对发言、站边的推测分开。公开讨论时只陈述你主动决定公开的结论，不粘贴私有记录或思考。
+{% endif %}

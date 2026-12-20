@@ -1,0 +1,2 @@
+当前存活（固定座号）：{% for p in players if p.actor_id in public_state.alive_ids %}{{ p.seat_no }}号{% if not loop.last %}、{% endif %}{% endfor %}。
+{% if public_state.last_dawn is defined %}第{{ public_state.last_dawn.round_num }}轮黎明：{% if public_state.last_dawn.peaceful %}平安夜{% else %}{% for p in players if p.actor_id in public_state.last_dawn.deaths %}{{ p.seat_no }}号{% if not loop.last %}、{% endif %}{% endfor %}出局{% endif %}。{% endif %}

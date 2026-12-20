@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" role="img" aria-labelledby="title">
+  <title id="title">标准狼人杀封面</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#101327"/>
+      <stop offset="1" stop-color="#423451"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#sky)"/>
+  <circle cx="320" cy="143" r="103" fill="#e9c69a"/>
+  <path fill="#d1a782" d="M220 170q72-32 128-20t72 11v27H220z" opacity=".5"/>
+  <path fill="#28223c" d="M0 270l90-98 64 63 60-51 74 77 97-44 76 42 88-97 91 64v134H0z"/>
+  <path fill="#161827" d="M0 300l52-15 31-74 31 74 37 7 26-56 25 52 44-2 74-23 84 12 51 12 31-78 29 74 37-5 35-88 36 85 17 6v79H0z"/>
+  <path fill="#131421" d="M244 303l17-75 4-106 51 48 35 1 36-46 6 97 20 53-27 25-17-27-27 43-34-27-23 35z"/>
+  <path fill="#e8a27a" d="M279 223l29 7-20 7zm90 0-29 7 21 7z"/>
+</svg>

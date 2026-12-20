@@ -1,0 +1,43 @@
+{
+  "title": "标准狼人杀规则",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "witch_allow_self_save": {
+      "title": "女巫可自救",
+      "description": "女巫被狼人袭击时可以对自己使用解药。",
+      "type": "boolean",
+      "default": false
+    },
+    "witch_allow_double_potion": {
+      "title": "女巫可同夜使用双药",
+      "description": "允许女巫在同一夜使用解药和毒药。",
+      "type": "boolean",
+      "default": false
+    },
+    "allow_wolf_empty_kill": {
+      "title": "狼人可空刀",
+      "description": "允许狼人当晚放弃袭击。",
+      "type": "boolean",
+      "default": true
+    },
+    "victory_mode": {
+      "title": "狼人胜利条件",
+      "description": "屠边：淘汰全部村民或全部神职即胜；屠城：淘汰全部好人即胜。",
+      "type": "string",
+      "oneOf": [
+        { "const": "slaughter_side", "title": "屠边" },
+        { "const": "eliminate_all", "title": "屠城" }
+      ],
+      "default": "slaughter_side"
+    },
+    "max_pk_rounds": {
+      "title": "单日 PK 轮次上限",
+      "description": "白天投票平票后，最多进行的 PK 轮数。",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2,
+      "default": 1
+    }
+  }
+}
