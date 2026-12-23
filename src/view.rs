@@ -144,7 +144,7 @@ impl Board {
         Value::Object(private)
     }
 
-    /// 按当前席位创建动作、目标选择器和保密抽屉。
+    /// 按当前席位创建动作、布局树与保密抽屉。
     pub(super) fn project(&self, viewer: ViewerContext) -> ProjectedView {
         let private_state = self.private_state(&viewer);
         let mut offers = Offers::default();
@@ -245,11 +245,10 @@ impl Board {
                 }
             })
             .collect();
-        UiDirective::TableScene {
-            center_note: None,
+        layout(item(StageComponent::TableScene {
             seats,
             zones: Vec::new(),
-        }
+        }))
     }
 
     fn public_summary(&self) -> String {
@@ -291,8 +290,14 @@ impl Board {
                 offers.target(
                     "wolf_kill",
                     "提交狼刀",
+                    if self.config.allow_wolf_empty_kill {
+                        "袭击目标（可空刀）"
+                    } else {
+                        "袭击目标"
+                    },
+                    &self.seats,
                     targets,
-                    self.config.allow_wolf_empty_kill,
+                    self.config.allow_wolf_empty_kill.then_some("空刀"),
                 );
                 if self.wolf_chat_count(actor) < MAX_WOLF_CHAT {
                     offers.text("private_chat", "狼队密聊", "team");
@@ -301,8 +306,10 @@ impl Board {
             Stage::Night => offers.target(
                 "seer_check",
                 "查验玩家",
+                "查验目标",
+                &self.seats,
                 self.living().filter(|id| *id != actor).collect(),
-                false,
+                None,
             ),
             Stage::NightWitch => {
                 let can_save = self.can_save(actor).is_ok();
@@ -312,9 +319,23 @@ impl Board {
                 if self.poison {
                     let mut targets: Vec<_> = self.living().collect();
                     targets.sort_by_key(|id| *id == actor);
-                    offers.target("witch_poison", "使用毒药", targets.clone(), false);
+                    offers.target(
+                        "witch_poison",
+                        "使用毒药",
+                        "毒杀目标",
+                        &self.seats,
+                        targets.clone(),
+                        None,
+                    );
                     if can_save && self.config.witch_allow_double_potion {
-                        offers.target("witch_save_and_poison", "同夜使用双药", targets, false);
+                        offers.target(
+                            "witch_save_and_poison",
+                            "同夜使用双药",
+                            "毒杀目标",
+                            &self.seats,
+                            targets,
+                            None,
+                        );
                     }
                 }
                 offers.empty("witch_pass", "跳过用药");
@@ -326,7 +347,14 @@ impl Board {
                     .filter(|id| self.valid_vote_target(id))
                     .collect();
                 targets.sort_by_key(|id| *id == actor);
-                offers.target("vote", "提交放逐票", targets, true);
+                offers.target(
+                    "vote",
+                    "提交放逐票",
+                    "放逐目标（可弃票）",
+                    &self.seats,
+                    targets,
+                    Some("弃票"),
+                );
             }
             Stage::Finished => {}
         }
@@ -426,25 +454,44 @@ impl Offers {
         }));
     }
 
-    fn target(&mut self, kind: &str, label: &str, ids: Vec<&str>, optional: bool) {
-        let mut choices: Vec<_> = ids.iter().map(|id| json!(id)).collect();
-        if optional {
-            choices.push(Value::Null);
+    fn target(
+        &mut self,
+        kind: &str,
+        label: &str,
+        field_title: &str,
+        seats: &[PlayerSeatView],
+        ids: Vec<&str>,
+        null_title: Option<&str>,
+    ) {
+        let mut choices: Vec<Value> = ids
+            .iter()
+            .map(|id| {
+                let title = seats
+                    .iter()
+                    .find(|seat| seat.actor_id == *id)
+                    .map_or(*id, |seat| seat.display_name.as_str());
+                json!({ "const": id, "title": title })
+            })
+            .collect();
+        if let Some(title) = null_title {
+            choices.push(json!({ "const": Value::Null, "title": title }));
         }
-        self.add(kind, label, json!({
-            "type": "object", "additionalProperties": false, "required": ["target_id"],
-            "properties": {"target_id": {
-                "title": if optional { format!("{label}目标（不选则提交空目标）") } else { "行动目标".into() },
-                "enum": choices,
-            }},
-        }));
-        self.ui.push(UiDirective::TargetSelector {
-            action_type: kind.into(),
-            target_ids: ids.into_iter().map(Into::into).collect(),
-            min_targets: u32::from(!optional),
-            max_targets: 1,
-            confirm: true,
-        });
+        let mut target_schema = serde_json::Map::new();
+        target_schema.insert("title".into(), json!(field_title));
+        if null_title.is_none() {
+            target_schema.insert("type".into(), json!("string"));
+        }
+        target_schema.insert("oneOf".into(), Value::Array(choices));
+        self.add(
+            kind,
+            label,
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["target_id"],
+                "properties": { "target_id": Value::Object(target_schema) },
+            }),
+        );
     }
 }
 

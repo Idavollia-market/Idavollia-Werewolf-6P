@@ -429,8 +429,18 @@ fn second_night_keeps_seats_and_distinguishes_passing_from_poisoning() {
         .find(|a| a.action_type == "witch_poison")
         .unwrap();
     assert_eq!(
-        poison.payload_schema["properties"]["target_id"]["enum"],
-        json!(["a", "c", "d", "f", "e"])
+        poison.payload_schema["properties"]["target_id"]["type"],
+        json!("string")
+    );
+    assert_eq!(
+        poison.payload_schema["properties"]["target_id"]["oneOf"],
+        json!([
+            {"const": "a", "title": "席位 1"},
+            {"const": "c", "title": "席位 3"},
+            {"const": "d", "title": "席位 4"},
+            {"const": "f", "title": "席位 6"},
+            {"const": "e", "title": "席位 5"}
+        ])
     );
 
     for use_poison in [false, true] {
@@ -518,8 +528,17 @@ fn tie_limits_speeches_and_pk_voters_then_exiles_unique_leader() {
     ]);
     assert_eq!(game.board().stage, Stage::DayPkSpeech);
     let spectator = game.view("observer", ViewerAccess::Spectator);
-    let [UiDirective::TableScene { seats, .. }] = spectator.ui_directives.as_slice() else {
-        panic!("普通观战者应只收到圆桌指令");
+    let [
+        UiDirective::Layout {
+            root:
+                LayoutNode::Item {
+                    content: StageComponent::TableScene { seats, .. },
+                    ..
+                },
+        },
+    ] = spectator.ui_directives.as_slice()
+    else {
+        panic!("普通观战者应只收到圆桌布局指令");
     };
     assert_eq!(
         seats
@@ -696,17 +715,18 @@ fn dawn_checks_victory_and_roles_only_become_public_at_terminal_state() {
         "villagers_eliminated"
     );
     let [
-        UiDirective::TableScene {
-            center_note,
-            seats,
-            zones,
+        UiDirective::Layout {
+            root:
+                LayoutNode::Item {
+                    content: StageComponent::TableScene { seats, zones },
+                    ..
+                },
         },
     ] = view.ui_directives.as_slice()
     else {
-        panic!("普通观战者应只收到圆桌指令");
+        panic!("普通观战者应只收到圆桌布局指令");
     };
     assert!(zones.is_empty());
-    assert!(center_note.is_none());
     let summary = view.public_state["summary"].as_str().unwrap();
     assert!(summary.contains("狼人阵营获胜"));
     assert!(summary.contains("黎明"));
@@ -788,16 +808,17 @@ fn views_and_private_events_respect_role_and_access() {
     assert_eq!(spectator.private_state, json!({}));
     assert!(spectator.allowed_actions.is_empty());
     let [
-        public_table @ UiDirective::TableScene {
-            center_note,
-            seats,
-            zones,
+        public_table @ UiDirective::Layout {
+            root:
+                LayoutNode::Item {
+                    content: StageComponent::TableScene { seats, zones },
+                    ..
+                },
         },
     ] = spectator.ui_directives.as_slice()
     else {
-        panic!("普通观战者应只收到圆桌指令");
+        panic!("普通观战者应只收到圆桌布局指令");
     };
-    assert!(center_note.is_none());
     assert_eq!(spectator.public_state["summary"], "6 人存活");
     assert!(zones.is_empty());
     assert_eq!(seats.len(), IDS.len());
@@ -870,15 +891,16 @@ fn views_and_private_events_respect_role_and_access() {
         assert_eq!(view.public_state, spectator.public_state);
         assert_eq!(view.private_state["roles"]["f"], "witch");
         assert!(view.allowed_actions.is_empty());
-        let Some(UiDirective::TableScene {
-            center_note: note,
-            seats,
-            zones,
+        let Some(UiDirective::Layout {
+            root:
+                LayoutNode::Item {
+                    content: StageComponent::TableScene { seats, zones },
+                    ..
+                },
         }) = view.ui_directives.first()
         else {
-            panic!("授权视角应收到圆桌指令");
+            panic!("授权视角应收到圆桌布局指令");
         };
-        assert!(note.is_none());
         assert!(zones.is_empty());
         assert!(seats.iter().all(|seat| seat.shown.is_empty()));
         assert!(view.ui_directives.iter().any(|directive| matches!(directive, UiDirective::SecretDrawer { entries, press_to_reveal: false }
@@ -995,4 +1017,125 @@ fn opening_projection_omits_empty_optional_fields() {
 
     let seer = game.view("e", ViewerAccess::Player);
     assert!(seer.private_state.get("seer_checks").is_none());
+}
+
+#[test]
+fn schema_1_3_layout_and_target_schemas_cover_all_phases_and_roles() {
+    fn assert_schema_1_3(view: &ProjectedView) {
+        let dumped = serde_json::to_string(view).unwrap();
+        assert!(!dumped.contains("\"target_selector\""));
+        assert!(!dumped.contains("\"center_note\""));
+        assert!(matches!(
+            view.ui_directives.first(),
+            Some(UiDirective::Layout {
+                root: LayoutNode::Item {
+                    content: StageComponent::TableScene { .. },
+                    ..
+                }
+            })
+        ));
+        assert_eq!(
+            view.ui_directives
+                .iter()
+                .filter(|d| matches!(d, UiDirective::Layout { .. }))
+                .count(),
+            1
+        );
+    }
+
+    // 1. 夜晚：允许空刀 vs 禁止空刀，以及预言家查验候选（排除自己，带显示名）。
+    let empty_allowed = Game::new(json!({"allow_wolf_empty_kill": true}));
+    let wolf_view = empty_allowed.view("a", ViewerAccess::Player);
+    assert_schema_1_3(&wolf_view);
+    let wolf_kill = wolf_view
+        .allowed_actions
+        .iter()
+        .find(|a| a.action_type == "wolf_kill")
+        .unwrap();
+    let wk_target = &wolf_kill.payload_schema["properties"]["target_id"];
+    assert!(wk_target.get("type").is_none(), "允许 null 时不能叠加 type: string");
+    let wk_opts = wk_target["oneOf"].as_array().unwrap();
+    assert_eq!(wk_opts.last().unwrap(), &json!({"const": null, "title": "空刀"}));
+    assert_eq!(wk_opts[0], json!({"const": "c", "title": "席位 3"}));
+
+    let empty_disabled = Game::new(json!({"allow_wolf_empty_kill": false}));
+    let wolf_no_empty = empty_disabled.view("a", ViewerAccess::Player);
+    assert_schema_1_3(&wolf_no_empty);
+    let wk2 = wolf_no_empty
+        .allowed_actions
+        .iter()
+        .find(|a| a.action_type == "wolf_kill")
+        .unwrap();
+    let wk2_target = &wk2.payload_schema["properties"]["target_id"];
+    assert_eq!(wk2_target["type"], json!("string"));
+    assert!(wk2_target["oneOf"].as_array().unwrap().iter().all(|o| !o["const"].is_null()));
+
+    let seer_view = empty_allowed.view("e", ViewerAccess::Player);
+    assert_schema_1_3(&seer_view);
+    let seer_check = seer_view
+        .allowed_actions
+        .iter()
+        .find(|a| a.action_type == "seer_check")
+        .unwrap();
+    let sc_target = &seer_check.payload_schema["properties"]["target_id"];
+    assert_eq!(sc_target["type"], json!("string"));
+    let sc_consts: Vec<_> = sc_target["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["const"].as_str().unwrap())
+        .collect();
+    assert!(!sc_consts.contains(&"e"));
+    assert_eq!(sc_consts.len(), 5);
+
+    // 2. 女巫阶段：同夜双药时 witch_poison 与 witch_save_and_poison 均带显示名且不可空。
+    let mut game = Game::new(json!({"witch_allow_double_potion": true}));
+    game.night(Some("c"), Some("c"));
+    let witch_view = game.view("f", ViewerAccess::Player);
+    assert_schema_1_3(&witch_view);
+    for kind in ["witch_poison", "witch_save_and_poison"] {
+        let act = witch_view
+            .allowed_actions
+            .iter()
+            .find(|a| a.action_type == kind)
+            .unwrap();
+        let target = &act.payload_schema["properties"]["target_id"];
+        assert_eq!(target["type"], json!("string"));
+        let opts = target["oneOf"].as_array().unwrap();
+        assert_eq!(opts.last().unwrap(), &json!({"const": "f", "title": "席位 6"}));
+    }
+
+    // 3. 白天发言 -> 白天投票 -> 平票 PK 发言 -> PK 投票（验证弃票 null 与候选收窄）。
+    game.witch("witch_save");
+    assert_schema_1_3(&game.view("a", ViewerAccess::Player));
+    game.finish_speeches();
+    let day_vote = game.view("a", ViewerAccess::Player);
+    assert_schema_1_3(&day_vote);
+    let vote_target = &day_vote.allowed_actions[0].payload_schema["properties"]["target_id"];
+    assert!(vote_target.get("type").is_none());
+    let vote_opts = vote_target["oneOf"].as_array().unwrap();
+    assert_eq!(vote_opts.last().unwrap(), &json!({"const": null, "title": "弃票"}));
+    assert_eq!(vote_opts.len(), 7);
+
+    game.votes(&[
+        ("a", Some("c")),
+        ("b", Some("c")),
+        ("c", Some("d")),
+        ("d", Some("d")),
+        ("e", None),
+        ("f", None),
+    ]);
+    game.finish_speeches();
+    let pk_vote = game.view("a", ViewerAccess::Player);
+    assert_schema_1_3(&pk_vote);
+    let pk_target = &pk_vote.allowed_actions[0].payload_schema["properties"]["target_id"];
+    assert!(pk_target.get("type").is_none());
+    assert_eq!(
+        pk_target["oneOf"],
+        json!([
+            {"const": "c", "title": "席位 3"},
+            {"const": "d", "title": "席位 4"},
+            {"const": null, "title": "弃票"}
+        ])
+    );
 }
