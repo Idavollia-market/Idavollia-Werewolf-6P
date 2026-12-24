@@ -238,7 +238,7 @@ impl Board {
                             detail: None,
                             detail_placement: None,
                             face_down: false,
-                            pick: None,
+                            value: None,
                         })
                         .collect(),
                     tokens: None,
@@ -246,6 +246,7 @@ impl Board {
             })
             .collect();
         layout(item(StageComponent::TableScene {
+            actions: Vec::new(),
             seats,
             zones: Vec::new(),
         }))

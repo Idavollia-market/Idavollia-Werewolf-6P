@@ -1,7 +1,7 @@
 schema_version: "1.3"
 plugin_id: "werewolf_6p"
 name: "标准狼人杀"
-version: "0.3.0"
+version: "0.4.0"
 engine_api_version: "^2.0"
 author: "AI Tabletop Engine contributors"
 license: "MIT"

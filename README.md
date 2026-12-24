@@ -23,7 +23,7 @@ atp validate .
 atp sim . --players 6 --games 10 --seed 1
 atp sim . --players 8 --games 10 --seed 1
 atp pack . -o dist
-atp validate dist/werewolf_6p-0.3.0.atp
+atp validate dist/werewolf_6p-0.4.0.atp
 ~~~
 
 ## 许可范围

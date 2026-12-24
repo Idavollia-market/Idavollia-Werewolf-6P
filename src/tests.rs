@@ -718,7 +718,7 @@ fn dawn_checks_victory_and_roles_only_become_public_at_terminal_state() {
         UiDirective::Layout {
             root:
                 LayoutNode::Item {
-                    content: StageComponent::TableScene { seats, zones },
+                    content: StageComponent::TableScene { seats, zones, .. },
                     ..
                 },
         },
@@ -811,7 +811,7 @@ fn views_and_private_events_respect_role_and_access() {
         public_table @ UiDirective::Layout {
             root:
                 LayoutNode::Item {
-                    content: StageComponent::TableScene { seats, zones },
+                    content: StageComponent::TableScene { seats, zones, .. },
                     ..
                 },
         },
@@ -894,7 +894,7 @@ fn views_and_private_events_respect_role_and_access() {
         let Some(UiDirective::Layout {
             root:
                 LayoutNode::Item {
-                    content: StageComponent::TableScene { seats, zones },
+                    content: StageComponent::TableScene { seats, zones, .. },
                     ..
                 },
         }) = view.ui_directives.first()
