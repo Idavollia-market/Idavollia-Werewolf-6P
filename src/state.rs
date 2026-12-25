@@ -353,9 +353,14 @@ pub(super) fn personal(actor: &str) -> VisibilityScope {
     }
 }
 
-/// 限定事件为狼队可见。
-pub(super) fn wolves() -> VisibilityScope {
-    VisibilityScope::Teams {
-        targets: vec![Role::Werewolf.team().into()],
+impl Board {
+    /// 以产生事件时仍存活的狼队成员为收件人，出局玩家保留原身份但不再接收新消息。
+    pub(super) fn living_wolves(&self) -> VisibilityScope {
+        VisibilityScope::Players {
+            targets: self.living()
+                .filter(|id| self.roles[*id] == Role::Werewolf)
+                .map(Into::into)
+                .collect(),
+        }
     }
 }

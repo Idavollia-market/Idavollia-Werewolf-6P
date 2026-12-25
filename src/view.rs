@@ -103,6 +103,11 @@ impl Board {
         let mut private = serde_json::Map::new();
         private.insert("role_id".into(), json!(role.id()));
         private.insert("team_id".into(), json!(role.team()));
+        if matches!(self.stage, Stage::DayVote | Stage::DayPkVote) {
+            if let Some(target) = self.day.ballots.get(&viewer.viewer_id) {
+                private.insert("own_ballot".into(), json!(target));
+            }
+        }
         match role {
             Role::Werewolf => {
                 private.insert(
@@ -117,10 +122,10 @@ impl Board {
                             .collect::<Vec<_>>()
                     ),
                 );
-                if !self.night.chat.is_empty() {
+                if self.alive.contains(&viewer.viewer_id) && !self.night.chat.is_empty() {
                     private.insert("dialogue_history".into(), json!(self.night.chat));
                 }
-                if !self.night.kills.is_empty() {
+                if self.alive.contains(&viewer.viewer_id) && !self.night.kills.is_empty() {
                     private.insert("wolf_intents".into(), json!(self.night.kills));
                 }
             }
@@ -254,6 +259,14 @@ impl Board {
 
     fn public_summary(&self) -> String {
         let mut summary = format!("{} 人存活", self.alive.len());
+        if matches!(self.stage, Stage::DayPkSpeech | Stage::DayPkVote) {
+            let rule = if self.day.pk_candidates.len() == self.alive.len() {
+                "全员平票，全体存活玩家复投"
+            } else {
+                "仅非候选的存活玩家复投"
+            };
+            summary.push_str(&format!(" · 第 {} 次 PK，{rule}", self.day.pk_round));
+        }
         if let Some(round) = self.dawn_round {
             let deaths: Vec<_> = self
                 .seats
@@ -370,6 +383,9 @@ impl Board {
                 .find(|seat| seat.actor_id == id)
                 .map_or("", |seat| &seat.display_name)
         };
+        if let Some(vote) = private.get("own_ballot") {
+            entries.push(entry("本席已投，等待收齐", vote.as_str().map_or("弃票", name)));
+        }
         match role {
             Role::Werewolf => {
                 for id in private["wolf_teammates"]

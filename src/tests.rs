@@ -773,8 +773,8 @@ fn views_and_private_events_respect_role_and_access() {
         let output = game.apply("a", action("private_chat", json!({"content": chat})));
         assert_eq!(
             output.events[0].visibility,
-            VisibilityScope::Teams {
-                targets: vec!["werewolf".into()]
+            VisibilityScope::Players {
+                targets: vec!["a".into(), "b".into()]
             }
         );
     }
@@ -791,8 +791,8 @@ fn views_and_private_events_respect_role_and_access() {
     let knife = game.target("b", "wolf_kill", None);
     assert_eq!(
         knife[0].visibility,
-        VisibilityScope::Teams {
-            targets: vec!["werewolf".into()]
+        VisibilityScope::Players {
+            targets: vec!["a".into(), "b".into()]
         }
     );
     assert_eq!(
@@ -1138,4 +1138,71 @@ fn schema_1_3_layout_and_target_schemas_cover_all_phases_and_roles() {
             {"const": null, "title": "弃票"}
         ])
     );
+}
+#[test]
+fn eliminated_wolf_reconnect_cannot_read_or_send_the_next_night() {
+    let mut game = Game::new(json!({}));
+    game.night(None, None);
+    game.witch("witch_pass");
+    game.finish_speeches();
+    game.target("a", "vote", None);
+    let own = game.view("a", ViewerAccess::Player);
+    assert_eq!(own.private_state.get("own_ballot"), Some(&Value::Null));
+    assert!(game.view("b", ViewerAccess::Player).private_state.get("own_ballot").is_none());
+    for id in ["b", "c", "d", "e", "f"] {
+        game.target(id, "vote", Some("a"));
+    }
+    assert_eq!(game.board().stage, Stage::Night);
+    let chat = game.apply("b", action("private_chat", json!({"content":"第二夜的密谈"})));
+    let kills = game.target("b", "wolf_kill", Some("c"));
+    for ev in [&chat.events[0], &kills[0]] {
+        assert_eq!(ev.visibility, VisibilityScope::Players { targets: vec!["b".into()] });
+    }
+    let dead = game.view("a", ViewerAccess::Player);
+    assert!(dead.allowed_actions.is_empty());
+    for key in ["wolf_intents", "dialogue_history", "own_ballot"] {
+        assert!(dead.private_state.get(key).is_none());
+    }
+    assert!(!json!(dead).to_string().contains("第二夜的密谈"));
+    assert_eq!(game.view("b", ViewerAccess::Player).private_state["wolf_intents"]["b"], "c");
+    game.reject("a", "private_chat", json!({"content":"不能再发言"}), "not_actionable");
+    game.reject("a", "wolf_kill", json!({"target_id":"c"}), "not_actionable");
+}
+
+#[test]
+fn fallback_breaks_peaceful_cycles_without_disabling_voluntary_empty_kills() {
+    let mut game = Game::new(json!({}));
+    for actor in ["a", "b", "e", "f"] {
+        game.fallback(actor).unwrap();
+    }
+    game.finish_speeches();
+    for actor in IDS {
+        game.fallback(actor).unwrap();
+    }
+    assert_eq!(game.board().round, 2);
+    assert_eq!(game.board().alive.len(), 6);
+    game.target("a", "wolf_kill", None);
+    game.fallback("b").unwrap();
+    assert_eq!(game.board().night.kills["b"].as_deref(), Some("c"));
+
+    for count in 6..=8 {
+        for mode in ["slaughter_side", "eliminate_all"] {
+            let mut input = request(json!({"victory_mode":mode}));
+            for n in 7..=count {
+                input.players.push(RoomPlayer {
+                    id: format!("p{n}"), seat_no: n, display_name: format!("席位 {n}"),
+                    player_type: PlayerType::Ai,
+                });
+            }
+            let mut game = Game(WerewolfGame.init_game(input, &mut Seeded(42)).unwrap().state);
+            for _ in 0..256 {
+                let board = game.board();
+                if board.stage == Stage::Finished { break; }
+                let actor = board.living().find(|id| board.must_act(id)).unwrap();
+                game.fallback(actor).unwrap();
+            }
+            assert!(game.board().victory().is_some());
+            assert_eq!(game.board().stage, Stage::Finished);
+        }
+    }
 }

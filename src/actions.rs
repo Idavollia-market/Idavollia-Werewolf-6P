@@ -8,7 +8,7 @@ use alloc::{collections::BTreeSet, string::String, vec::Vec};
 use plugin_sdk::{PluginRng, abi::*};
 use serde_json::{Value, json};
 
-use super::state::{Board, Check, Day, Night, Role, Speech, Stage, Tally, event, personal, wolves};
+use super::state::{Board, Check, Day, Night, Role, Speech, Stage, Tally, event, personal};
 
 /// 发言和密聊共用的单条字符上限。
 pub(super) const MAX_TEXT: usize = 256;
@@ -219,7 +219,10 @@ impl Board {
         let (kind, payload) = match self.stage {
             Stage::Night if self.roles[actor] == Role::Werewolf => (
                 "wolf_kill",
-                if self.config.allow_wolf_empty_kill {
+                // 上轮无人出局时避免全员超时反复空刀弃票。仍允许玩家手动空刀。
+                if self.config.allow_wolf_empty_kill
+                    && (self.dawn_round.is_none() || !self.dawn_deaths.is_empty() || self.day.exiled.is_some())
+                {
                     json!({"target_id": null})
                 } else {
                     json!({"target_id": self.living().find(|id| self.roles[*id] != Role::Werewolf)})
@@ -260,7 +263,7 @@ impl Board {
                     "wolf_chat",
                     Some(actor),
                     json!({"content": content}),
-                    wolves(),
+                    self.living_wolves(),
                 ));
             }
             Action::WolfKill(target) => {
@@ -271,7 +274,7 @@ impl Board {
                     "wolf_intent",
                     Some(actor),
                     json!({"target_id": target}),
-                    wolves(),
+                    self.living_wolves(),
                 ));
                 self.complete_night(rng, events);
             }
