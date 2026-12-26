@@ -1,0 +1,35 @@
+/* 月色桌毡上的公开票簿。 */
+:root { color-scheme: dark; color: #eef3ff; font: 14px/1.6 "Microsoft YaHei", system-ui, sans-serif; }
+* { box-sizing: border-box; }
+body, h1, h2, p { margin: 0; }
+main {
+  padding: 18px 16px;
+  background: radial-gradient(ellipse at 100% 0%, #344268, transparent 62%), #151c32;
+  border: 1px solid #526184;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+html[data-allocated] main { height: 100vh; overflow-y: auto; }
+header, .bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+h1 { font: 600 21px "Songti SC", SimSun, serif; letter-spacing: .08em; color: #f7d79e; }
+h1::before { content: ""; display: inline-block; width: 16px; height: 16px; margin-right: 10px; border-radius: 50%; box-shadow: -5px 2px 0 #f7d79e; }
+#alive, h2, h3 { font-size: 14px; color: #bcd6ff; }
+#lineup, #rules, .voters { display: flex; flex-wrap: wrap; gap: 2px 9px; }
+#lineup span, #rules span, .voters span { white-space: nowrap; }
+#lineup { margin-top: 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); }
+#rules { margin-top: 6px; font-size: 13px; color: #bdc7dd; }
+.bar { margin: 14px 0 10px; border-top: 1px solid #536081; padding-top: 12px; }
+select { font: inherit; color: inherit; border: 1px solid #798aad; border-radius: 6px; background: #19213a; padding: 4px 8px; }
+#record { max-height: 54vh; min-height: 54px; overflow-y: auto; scrollbar-width: thin; font-variant-numeric: tabular-nums; }
+html:not([data-allocated]) #record { max-height: 440px; }
+h3 { margin: 12px 0 6px; }
+#record p { padding: 4px 0; }
+.result { color: #ffce9d; }
+#bond:not(:empty), #record .bond { color: #ffc0cf; }
+#bond:not(:empty) { margin-top: 8px; padding: 6px 9px; border-left: 2px solid #e893ac; background: #f38ba812; }
+#badge:not(:empty) { margin-top: 10px; padding: 6px 9px; color: #ffe4ac; border-left: 2px solid #dbb57e; background: #e0b47212; }
+#record .words { margin: 5px 0; padding: 6px 10px; border-radius: 5px; background: #10172a; white-space: pre-wrap; }
+.vote { display: grid; grid-template-columns: 2.6em 1fr 3.4em; gap: 5px; padding: 6px 2px; border-bottom: 1px solid #38435e; }
+.vote span { color: #bdc7dd; }
+.vote strong { text-align: right; color: #f7d79e; }
+.vote .sheriff { color: #ffd38b; }

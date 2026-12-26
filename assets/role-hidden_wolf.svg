@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="412" viewBox="0 0 240 412">
+  <defs><radialGradient id="sky"><stop stop-color="#4f347c"/><stop offset="1" stop-color="#10162e"/></radialGradient></defs>
+  <rect width="240" height="412" rx="16" fill="#111831"/>
+  <rect x="8" y="8" width="224" height="396" rx="12" fill="url(#sky)" stroke="#b6a2ff" stroke-width="2"/>
+  <path d="M12 350 47 293 83 328 139 275 176 319 205 306 228 343V390H12Z" fill="#202c46"/>
+  <path d="M12 334 57 366 99 341 155 372 211 342 228 363V390H12Z" fill="#121831"/>
+  <g fill="none" stroke="#b6a2ff" opacity=".5"><path d="M19 83V19H83m74 0h64v64M19 329v64H83m74 0h64v-64"/><circle cx="120" cy="180" r="96"/><circle cx="120" cy="180" r="90"/></g>
+  <g fill="#b6a2ff" stroke="#b6a2ff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M48 227Q60 131 120 104q60 27 72 123l-44-15-28 39-28-39Z" fill="#493778"/>
+    <path d="M68 214q10-62 52-85 42 23 52 85l-25-6-27 35-27-35Z" fill="#11152b"/>
+    <path d="m85 153 23 14 24 0 23-14-6 42-29 32-29-32Z" stroke="none" fill="#342950"/>
+    <path d="m90 176 22 7-3 6-11-4Zm60 0-22 7 3 6 11-4ZM113 206h14l-7 6Z" fill="#fbc58d" stroke="none"/>
+    <path d="m62 236 116-116" fill="none" stroke="#cbb4ff" stroke-width="2" stroke-dasharray="18 8 46 48"/>
+  </g>
+  <path fill="#fce4b3" d="m120 18 3 10 10 3-10 3-3 10-3-10-10-3 10-3Zm-75 42 5 5-5 5-5-5Zm150 0 5 5-5 5-5-5Zm-75 299 5 13 13 5-13 5-5 13-5-13-13-5 13-5Z"/>
+</svg>

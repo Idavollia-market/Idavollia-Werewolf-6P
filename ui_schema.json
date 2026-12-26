@@ -1,8 +1,17 @@
 {
   "schema_version": "1.3",
   "phase_labels": {
+    "matchmaking": "首夜 · 丘比特牵线",
     "night": "夜幕降临",
     "night_witch": "女巫行动",
+    "shoot": "出局开枪",
+    "sheriff_signup": "警长竞选 · 上警报名",
+    "sheriff_speech": "警长竞选 · 候选人发言",
+    "sheriff_withdraw": "警长竞选 · 退水确认",
+    "sheriff_vote": "警长竞选 · 警下投票",
+    "sheriff_order": "警长决定发言方向",
+    "badge_transfer": "移交或撕毁警徽",
+    "last_words": "出局遗言",
     "day_speech": "白天发言",
     "day_vote": "白天投票",
     "day_pk_speech": "平票发言",
@@ -15,21 +24,60 @@
       {
         "heading": "昼夜流程",
         "paragraphs": [
-          "夜间狼人商议并选择袭击目标，预言家查验一人，随后女巫决定是否用药。天亮公布昨夜出局情况。",
-          "白天存活玩家按顺序发言，再投票放逐。最高票唯一时该玩家出局。最高票平票时，由候选人发言，再在候选人中投票。达到房间设定的 PK 上限仍然平票，当天无人被放逐。"
+          "夜间狼人商议并提交狼刀，预言家查验，守卫守护。狼刀按非空票最高者决定，并列时随机选一人。全员空刀才不袭击。随后女巫决定是否用药。天亮只公布出局名单。",
+          "白天存活玩家逐席发言，再投票放逐。最高票唯一时执行放逐。平票者发言后由其他有票玩家复投，若所有有票玩家均上 PK，则全体有票玩家复投。全弃票或达到 PK 上限仍平票，当天无人被放逐。",
+          "点选目标后在行动浮条确认。竞选、白天及 PK 发言可以过麦。空刀、空守、弃票、放弃开枪可在表单内选择。村庄纪事保留最近 16 个白天的公开结果。"
+        ]
+      },
+      {
+        "heading": "白狼王、隐狼、骑士与摄梦人",
+        "paragraphs": [
+          "9 人起，白狼王和隐狼各替换一名普通狼人。7 人起，骑士和摄梦人可在自选神职中加入。10 人起可用「白狼王隐狼 · 骑士摄梦」预设同时体验四个身份。",
+          "白狼王与其他明狼互认并参与投刀。允许自爆时，在自己的竞选、白天或 PK 发言回合可自爆带走一名其他存活玩家，也可只自爆。白狼王出局不能开枪。",
+          "隐狼与其他狼牌互不认人，不能密聊或自爆。其他狼牌全部出局后，隐狼从下一夜起独自投刀。预言家始终验为非狼，骑士决斗、牵线与胜负仍按真实狼牌判定。",
+          "骑士整局可在自己的常规白天发言时亮牌决斗一次。选中狼牌，目标出局并结束白天。选中非狼，骑士自己出局，其他存活玩家按原顺序继续发言和放逐。竞选与 PK 不能决斗。",
+          "摄梦人每夜必须指定另一名存活玩家。梦游者免疫当夜狼刀和毒药，药水照常消耗。连续两夜选中同一人，或摄梦人在夜间结算中出局，梦游者随之出局。梦游不能免除殉情，黎明开枪不再触发随梦。",
+          "被白狼王带走、决斗出局或因梦出局均不能开枪，白痴也无法翻牌免死。警徽和情侣照常结算。首夜梦游出局计入标准遗言，其他新增出局方式须开启全遗言才可发言。自爆者始终无遗言。"
+        ]
+      },
+      {
+        "heading": "丘比特与第三方",
+        "paragraphs": [
+          "8 人起可用丘比特替换一名村民。首夜先牵线，可选自己。自由牵线点选两名不同玩家。必成人狼恋时只点一人，系统从另一阵营随机选出伴侣。超时按所选模式随机牵线。",
+          "情侣互认。两人同阵营时各按原阵营结算，丘比特为好人神职。人狼恋时情侣与丘比特互认并组成第三方，底牌技能和查验规则不变。",
+          "人狼情侣在场期间暂停好人与狼人的胜利判定。情侣都存活且场上只剩第三方即胜，未自连的丘比特可出局同胜。情侣出局后，按其余两方的阵营判胜，第三方成员不再计入任何一边。",
+          "情侣一人出局，另一人立即殉情，不能开枪，无法被守护或解药阻止。白痴翻牌留场不触发殉情。首夜殉情按标准遗言处理，其他殉情仅全遗言模式可发言。"
+        ]
+      },
+      {
+        "heading": "警长与警徽",
+        "paragraphs": [
+          "开启竞选时，第一天处理完夜间出局和遗言后，存活玩家同时决定是否上警。无人上警则流徽，一人上警直接当选。多人上警时依座号发言，再同时选择继续竞选或退水。退水后仅剩一人则直接当选。",
+          "当前候选人以外的存活玩家投警长票，可以弃票。最高票并列时，仅并列者再发言一次，其他人复投。无人参选、无人有票、全弃或再次平票则本局无警长。",
+          "警长选择从下一号顺序或上一号逆序发言，最后总结。放逐及 PK 中警长有投票资格时计 1.5 票。警长出局，连锁开枪结束后可移交给存活且未翻牌的玩家，或撕徽。警长自爆或白痴警长翻牌时自动撕徽。"
+        ]
+      },
+      {
+        "heading": "自爆与遗言",
+        "paragraphs": [
+          "允许自爆时，狼人和狼王可在自己的竞选、白天或 PK 发言回合选择自爆，公开狼方身份并出局。自爆跳过剩余讨论与放逐，竞选中自爆则本局无警长。狼王自爆不能开枪。",
+          "先处理所有开枪并判断胜负，未结束才处理警徽和遗言。默认首夜出局者按座次留遗言，每天被放逐者也可留遗言。全遗言模式还包括后续夜晚死者和中枪者。每人可发言一次或跳过，最多 256 字。自爆和翻牌留场没有遗言。"
         ]
       },
       {
         "heading": "角色",
         "paragraphs": [
-          "本游戏支持 6 至 8 人。每局有两名狼人、一名预言家和一名女巫，其余席位为村民。狼人夜间可以使用阵营聊天。村民通过白天的发言和投票找出狼人。",
+          "6～8 人有 2 狼，9～11 人有 3 狼，12～14 人有 4 狼，15～16 人有 5 狼。固定预言家、女巫各一名。推荐板子从 9 人起加猎人，11 人起再加守卫，14 人起再加白痴。其余为村民。",
+          "守卫每夜可守一名存活玩家，也可自守或空守。不能连续两夜守同一人。守护可挡狼刀，若女巫也救了同一人，守救抵消，该玩家出局。守护不能挡毒或枪。",
+          "猎人和狼王被刀、放逐或枪击出局后可开枪带走一名存活玩家，也可放弃。中毒不能开枪，刀毒同中也不能开枪。连锁开枪全部结束后判定胜负。狼王替换一名普通狼人，参与密聊、投刀，查验结果为狼人。",
+          "白痴被放逐时自动翻牌，继续存活、发言并计入神职，此后不能投票或被放逐。仍可被刀、毒或枪击出局。",
           "预言家每夜可查验另一名存活玩家是否为狼人。女巫各有一瓶解药和毒药，分别用来救下被狼人袭击的人和毒杀一人。能否自救、同夜用双药以及狼人能否空刀，由房间设置决定。"
         ]
       },
       {
         "heading": "胜负",
         "paragraphs": [
-          "两名狼人都出局时，好人获胜。默认采用屠边规则，村民或神职任一组全部出局时狼人获胜。若开局设为屠城，则要所有好人都出局，狼人才能获胜。"
+          "狼队全部出局时好人获胜，同时满足双方胜利条件时好人优先。默认屠边，村民或神职任一组全部出局时狼人获胜。屠城需要所有好人都出局。"
         ]
       }
     ]
@@ -37,6 +85,7 @@
   "components": [
     { "component": "layout" },
     { "component": "table_scene" },
+    { "component": "sandbox_panel" },
     { "component": "secret_drawer" }
   ],
   "assets": {
@@ -44,6 +93,23 @@
     "table": "assets/council-table.webp",
     "avatar": "assets/villager-avatar.webp",
     "images": {
+      "phase-night": "assets/phase-night.webp",
+      "phase-day": "assets/phase-day.webp",
+      "role-guard": "assets/role-guard.svg",
+      "role-white_king": "assets/role-white_king.svg",
+      "role-hidden_wolf": "assets/role-hidden_wolf.svg",
+      "role-knight": "assets/role-knight.svg",
+      "role-dreamer": "assets/role-dreamer.svg",
+      "dock_duel": "assets/dock/duel.svg",
+      "dock_dream": "assets/dock/dream.svg",
+      "dock_take": "assets/dock/take.svg",
+      "role-cupid": "assets/role-cupid.svg",
+      "dock_cupid": "assets/dock/cupid.svg",
+      "role-hunter": "assets/role-hunter.svg",
+      "role-idiot": "assets/role-idiot.svg",
+      "role-wolf_king": "assets/role-wolf_king.svg",
+      "dock_guard": "assets/dock/guard.svg",
+      "dock_shoot": "assets/dock/shoot.svg",
       "role-villager": "assets/role-villager.webp",
       "role-werewolf": "assets/role-werewolf.webp",
       "role-seer": "assets/role-seer.webp",
@@ -82,7 +148,16 @@
       "icon_size": 21
     },
     "actions": {
+      "cupid_link": { "icon": "dock_cupid" },
+      "cupid_random": { "icon": "dock_cupid" },
       "wolf_kill": { "icon": "dock_wolf_kill" },
+      "sheriff_vote": { "icon": "dock_vote" },
+      "wolf_explode": { "icon": "dock_wolf_kill" },
+      "white_wolf_take": { "icon": "dock_take" },
+      "knight_duel": { "icon": "dock_duel" },
+      "dream": { "icon": "dock_dream" },
+      "guard": { "icon": "dock_guard" },
+      "shoot": { "icon": "dock_shoot" },
       "seer_check": { "icon": "dock_seer_check" },
       "witch_save": { "icon": "dock_witch_save" },
       "witch_poison": { "icon": "dock_witch_poison" },

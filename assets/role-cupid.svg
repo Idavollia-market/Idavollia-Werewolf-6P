@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="412" viewBox="0 0 240 412">
+  <defs>
+    <radialGradient id="sky"><stop stop-color="#a64a79"/><stop offset="1" stop-color="#181731"/></radialGradient>
+    <linearGradient id="rose" x2="0" y2="1"><stop stop-color="#ffd6d9"/><stop offset=".5" stop-color="#f98098"/><stop offset="1" stop-color="#973156"/></linearGradient>
+    <path id="wing" d="M92 172Q52 142 31 125q-3 23 16 37l-13-3q3 19 24 28l-11-1q8 20 41 19l13-13Z"/>
+  </defs>
+  <rect width="240" height="412" rx="16" fill="#111831"/>
+  <rect x="8" y="8" width="224" height="396" rx="12" fill="url(#sky)" stroke="#ffb2c0" stroke-width="2"/>
+  <path d="M12 350 47 293 83 328 139 275 176 319 205 306 228 343V390H12Z" fill="#493050"/>
+  <path d="M12 334 57 366 99 341 155 372 211 342 228 363V390H12Z" fill="#17162f"/>
+  <g fill="none" stroke="#ffb2c0" opacity=".56"><path d="M19 83V19H83m74 0h64v64M19 329v64H83m74 0h64v-64"/><circle cx="120" cy="180" r="96"/><circle cx="120" cy="180" r="90"/></g>
+  <g fill="#ffebd4" stroke="#cf8e81" stroke-linejoin="round" stroke-width="2">
+    <use href="#wing"/><use href="#wing" transform="translate(240) scale(-1 1)"/>
+    <path fill="url(#rose)" stroke="#ffe5b5" stroke-width="4" d="M120 226C108 214 72 194 72 165A26 26 0 0 1 120 151A26 26 0 0 1 168 165C168 194 132 214 120 226Z"/>
+    <path stroke="#ffdb91" stroke-width="4" d="M60 245 179 110m-20 5 22-8-5 22-4-13Zm-77 105-3 16-20 10 5-21 13-10-2 12Z"/>
+  </g>
+  <path fill="#fce4b3" d="m120 18 3 10 10 3-10 3-3 10-3-10-10-3 10-3Zm-75 42 5 5-5 5-5-5Zm150 0 5 5-5 5-5-5Zm-75 299 5 13 13 5-13 5-5 13-5-13-13-5 13-5Z"/>
+</svg>

@@ -5,7 +5,7 @@
 //!   2. 维护行动席位与胜负判定所使用的共享规则。
 
 use alloc::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     string::String,
     vec,
     vec::Vec,
@@ -14,7 +14,7 @@ use plugin_sdk::abi::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// 角色与阵营的固定映射。
+/// 底牌决定技能和查验结果，实际胜利阵营由牵线结果决定。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Role {
@@ -22,6 +22,17 @@ pub(super) enum Role {
     Villager,
     Seer,
     Witch,
+    Hunter,
+    Guard,
+    Idiot,
+    WolfKing,
+    // 两张王的标识互不包含，避免私密值子串审计把白狼王卡面当作狼王身份。
+    #[serde(rename = "white_king")]
+    WhiteWolfKing,
+    HiddenWolf,
+    Knight,
+    Dreamer,
+    Cupid,
 }
 
 impl Role {
@@ -32,16 +43,34 @@ impl Role {
             Self::Villager => "villager",
             Self::Seer => "seer",
             Self::Witch => "witch",
+            Self::Hunter => "hunter",
+            Self::Guard => "guard",
+            Self::Idiot => "idiot",
+            Self::WolfKing => "wolf_king",
+            Self::WhiteWolfKing => "white_king",
+            Self::HiddenWolf => "hidden_wolf",
+            Self::Knight => "knight",
+            Self::Dreamer => "dreamer",
+            Self::Cupid => "cupid",
         }
     }
 
-    /// 返回引擎用于定向投递的阵营标识。
+    /// 初始阵营。
     pub(super) fn team(self) -> &'static str {
-        if self == Self::Werewolf {
-            "werewolf"
-        } else {
-            "good"
-        }
+        if self.is_wolf() { "werewolf" } else { "good" }
+    }
+
+    pub(super) fn is_wolf(self) -> bool {
+        self.in_pack() || self == Self::HiddenWolf
+    }
+
+    /// 互认、密聊和查验均按明狼判定。阵营与骑士决斗按真实狼牌判定。
+    pub(super) fn in_pack(self) -> bool {
+        matches!(self, Self::Werewolf | Self::WolfKing | Self::WhiteWolfKing)
+    }
+
+    pub(super) fn can_shoot(self) -> bool {
+        matches!(self, Self::Hunter | Self::WolfKing)
     }
 }
 
@@ -54,10 +83,37 @@ enum VictoryMode {
     EliminateAll,
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CupidMode {
+    #[default]
+    Off,
+    Free,
+    Mixed,
+}
+
+/// 遗言资格。自爆始终没有遗言。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum LastWords {
+    Off,
+    Standard,
+    All,
+}
+
 /// 开局时锁定的可配规则。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Config {
+    pub(super) cupid_mode: CupidMode,
+    pub(super) sheriff: bool,
+    pub(super) wolf_explode: bool,
+    pub(super) last_words: LastWords,
+    pub(super) custom_roles: bool,
+    pub(super) extras: Vec<Role>,
+    pub(super) wolf_king: bool,
+    pub(super) white_wolf_king: bool,
+    pub(super) hidden_wolf: bool,
     pub(super) witch_allow_self_save: bool,
     pub(super) witch_allow_double_potion: bool,
     pub(super) allow_wolf_empty_kill: bool,
@@ -68,6 +124,15 @@ pub(super) struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            cupid_mode: CupidMode::Off,
+            sheriff: true,
+            wolf_explode: true,
+            last_words: LastWords::Standard,
+            custom_roles: false,
+            extras: Vec::new(),
+            wolf_king: false,
+            white_wolf_king: false,
+            hidden_wolf: false,
             witch_allow_self_save: false,
             witch_allow_double_potion: false,
             allow_wolf_empty_kill: true,
@@ -78,6 +143,81 @@ impl Default for Config {
 }
 
 impl Config {
+    /// 仅公开结算开关。阵容另以中文数量表展示，避免把内部身份标识放进公共数据。
+    pub(super) fn public_rules(&self) -> Value {
+        serde_json::json!({
+            "cupid_mode": self.cupid_mode,
+            "sheriff": self.sheriff,
+            "wolf_explode": self.wolf_explode,
+            "last_words": self.last_words,
+            "victory_mode": self.victory_mode,
+            "max_pk_rounds": self.max_pk_rounds,
+            "witch_allow_self_save": self.witch_allow_self_save,
+            "witch_allow_double_potion": self.witch_allow_double_potion,
+            "allow_wolf_empty_kill": self.allow_wolf_empty_kill,
+        })
+    }
+
+    /// 保留原 6～8 人的洗牌顺序。自选身份按固定顺序入牌，勾选顺序不影响种子。
+    pub(super) fn deck(&self, count: usize) -> Result<Vec<Role>, AbiError> {
+        use Role::*;
+        let wolves = count / 3;
+        let limit = match count {
+            6 => 0,
+            7..=9 => 1,
+            10..=12 => 2,
+            _ => 3,
+        };
+        let recommended = match count {
+            6..=8 => 0,
+            9..=10 => 1,
+            11..=13 => 2,
+            _ => 3,
+        };
+        let powers = [Hunter, Guard, Idiot, Knight, Dreamer];
+        let extras: Vec<_> = if self.custom_roles {
+            powers
+                .into_iter()
+                .filter(|r| self.extras.contains(r))
+                .collect()
+        } else {
+            powers[..recommended].to_vec()
+        };
+        if (self.custom_roles && (count == 6 || extras.len() != self.extras.len()))
+            || (!self.custom_roles && !self.extras.is_empty())
+            || extras.len() > limit
+        {
+            return Err(AbiError::new(
+                "invalid_config",
+                "请按人数上限自选神职，每种身份只能加入一次",
+            ));
+        }
+        if (self.wolf_king || self.white_wolf_king || self.hidden_wolf) && count < 9 {
+            return Err(AbiError::new("invalid_config", "特殊狼牌至少需要 9 人"));
+        }
+        let mut deck = vec![Werewolf, Werewolf, Villager, Villager, Seer, Witch];
+        deck.resize(4 + wolves, Werewolf);
+        let mut wolf_slots = deck.iter_mut().filter(|r| **r == Werewolf);
+        for (enabled, role) in [
+            (self.wolf_king, WolfKing),
+            (self.white_wolf_king, WhiteWolfKing),
+            (self.hidden_wolf, HiddenWolf),
+        ] {
+            if enabled {
+                *wolf_slots.next().expect("9 人起至少有三张狼牌") = role;
+            }
+        }
+        deck.extend(extras);
+        if self.cupid_mode != CupidMode::Off {
+            if count < 8 {
+                return Err(AbiError::new("invalid_config", "丘比特至少需要 8 人"));
+            }
+            deck.push(Cupid);
+        }
+        deck.resize(count, Villager);
+        Ok(deck)
+    }
+
     /// 应用缺省字段并检查 PK 次数的约束。
     pub(super) fn read(value: Value) -> Result<Self, AbiError> {
         let config: Self = serde_json::from_value(value).map_err(|_| {
@@ -97,12 +237,21 @@ impl Config {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Stage {
+    Matchmaking,
     Night,
     NightWitch,
+    SheriffSignup,
+    SheriffSpeech,
+    SheriffWithdraw,
+    SheriffVote,
+    SheriffOrder,
+    BadgeTransfer,
+    LastWords,
     DaySpeech,
     DayVote,
     DayPkSpeech,
     DayPkVote,
+    Shoot,
     Finished,
 }
 
@@ -110,12 +259,21 @@ impl Stage {
     /// 返回房间计时和客户端使用的阶段名称。
     pub(super) fn id(self) -> &'static str {
         match self {
+            Self::Matchmaking => "matchmaking",
             Self::Night => "night",
             Self::NightWitch => "night_witch",
+            Self::SheriffSignup => "sheriff_signup",
+            Self::SheriffSpeech => "sheriff_speech",
+            Self::SheriffWithdraw => "sheriff_withdraw",
+            Self::SheriffVote => "sheriff_vote",
+            Self::SheriffOrder => "sheriff_order",
+            Self::BadgeTransfer => "badge_transfer",
+            Self::LastWords => "last_words",
             Self::DaySpeech => "day_speech",
             Self::DayVote => "day_vote",
             Self::DayPkSpeech => "day_pk_speech",
             Self::DayPkVote => "day_pk_vote",
+            Self::Shoot => "shoot",
             Self::Finished => "finished",
         }
     }
@@ -123,7 +281,13 @@ impl Stage {
     /// 发言阶段逐席过麦，其余阶段收集各席独立动作。
     pub(super) fn floor(self) -> FloorMode {
         match self {
-            Self::DaySpeech | Self::DayPkSpeech => FloorMode::Sequential,
+            Self::DaySpeech
+            | Self::DayPkSpeech
+            | Self::Shoot
+            | Self::SheriffSpeech
+            | Self::SheriffOrder
+            | Self::BadgeTransfer
+            | Self::LastWords => FloorMode::Sequential,
             _ => FloorMode::Concurrent,
         }
     }
@@ -150,6 +314,9 @@ pub(super) struct Night {
     pub(super) chat: Vec<Speech>,
     pub(super) checked: bool,
     pub(super) knife: Option<String>,
+    pub(super) guarded: Option<String>,
+    pub(super) guard_done: bool,
+    pub(super) dream: Option<String>,
 }
 
 /// 一次完整票型；收齐之前只存于权威状态。
@@ -157,11 +324,17 @@ pub(super) struct Night {
 pub(super) struct Tally {
     pub(super) pk_round: u8,
     pub(super) ballots: BTreeMap<String, Option<String>>,
+    pub(super) sheriff_id: Option<String>,
 }
 
 /// 最近一轮白天的发言、PK 与票型。
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub(super) struct Day {
+    /// 上警和退水均为密封选择，仅在收齐后改动候选名单。
+    pub(super) declarations: BTreeMap<String, bool>,
+    pub(super) candidates: Vec<String>,
+    pub(super) runoff: bool,
+    pub(super) farewells: VecDeque<String>,
     pub(super) speeches: Vec<Speech>,
     pub(super) speaker_order: Vec<String>,
     pub(super) speaker_index: usize,
@@ -172,6 +345,59 @@ pub(super) struct Day {
     pub(super) exiled: Option<String>,
 }
 
+/// 竞选的公开进度与票型，未产生结果时不写入当选人。
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(super) struct ElectionLog {
+    pub(super) nominees: Vec<u32>,
+    pub(super) withdrawn: Vec<u32>,
+    pub(super) votes: Vec<Vec<Option<u32>>>,
+    pub(super) elected: Option<u32>,
+    pub(super) closed: bool,
+}
+
+/// 开枪后记录警徽归属和遗言，按发生先后写入当时的座号。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum ExitNote {
+    Badge { seat: u32, to: Option<u32> },
+    Words { seat: u32, text: Option<String> },
+}
+
+/// 决斗失败后仍可能有放逐，警徽和遗言按各自发生的时机归档。
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Duel {
+    pub(super) knight: u32,
+    pub(super) target: u32,
+    pub(super) hit: bool,
+    pub(super) notes: Vec<ExitNote>,
+}
+
+/// 只记录已公布的结果。每轮票型按座次排列，0 表示弃票，空值表示无投票权。
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(super) struct RoundLog {
+    pub(super) round: u32,
+    pub(super) deaths: Vec<u32>,
+    pub(super) votes: Vec<Vec<Option<u32>>>,
+    pub(super) exiled: Option<u32>,
+    pub(super) revealed: Option<u32>,
+    pub(super) shots: Vec<(u32, Option<u32>)>,
+    /// 同一天可能既有黎明开枪又有放逐开枪，按此位置拆分。
+    pub(super) dawn_shots: usize,
+    pub(super) peaceful_day: bool,
+    pub(super) election: Option<ElectionLog>,
+    pub(super) voting_sheriff: Option<u32>,
+    pub(super) exploded: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) taken: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) duel: Option<Duel>,
+    /// 白天唯一可能的殉情，按直接出局者、殉情者的座号记录。夜间不公开死因。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) heartbreak: Option<(u32, u32)>,
+    pub(super) morning: Vec<ExitNote>,
+    pub(super) evening: Vec<ExitNote>,
+}
+
 /// 由宿主持久化并原样传回的完整规则数据。
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Board {
@@ -179,6 +405,8 @@ pub(super) struct Board {
     pub(super) config: Config,
     pub(super) seats: Vec<PlayerSeatView>,
     pub(super) roles: BTreeMap<String, Role>,
+    #[serde(default)]
+    pub(super) lovers: Option<[String; 2]>,
     pub(super) alive: BTreeSet<String>,
     pub(super) round: u32,
     pub(super) stage: Stage,
@@ -189,6 +417,13 @@ pub(super) struct Board {
     pub(super) seer_checks: BTreeMap<String, Check>,
     pub(super) antidote: bool,
     pub(super) poison: bool,
+    pub(super) last_guarded: Option<String>,
+    pub(super) last_dream: Option<String>,
+    pub(super) revealed_knight: Option<String>,
+    pub(super) revealed_idiot: Option<String>,
+    pub(super) shooter: Option<String>,
+    pub(super) sheriff: Option<String>,
+    pub(super) journal: Vec<RoundLog>,
 }
 
 impl Board {
@@ -199,6 +434,11 @@ impl Board {
         seats: Vec<PlayerSeatView>,
         roles: BTreeMap<String, Role>,
     ) -> Self {
+        let stage = if config.cupid_mode == CupidMode::Off {
+            Stage::Night
+        } else {
+            Stage::Matchmaking
+        };
         Self {
             room_id,
             config,
@@ -206,7 +446,8 @@ impl Board {
             seats,
             roles,
             round: 1,
-            stage: Stage::Night,
+            stage,
+            lovers: None,
             night: Night::default(),
             day: Day::default(),
             dawn_deaths: Vec::new(),
@@ -214,6 +455,13 @@ impl Board {
             seer_checks: BTreeMap::new(),
             antidote: true,
             poison: true,
+            last_guarded: None,
+            last_dream: None,
+            revealed_knight: None,
+            revealed_idiot: None,
+            shooter: None,
+            sheriff: None,
+            journal: Vec::new(),
         }
     }
 
@@ -242,42 +490,81 @@ impl Board {
         self.living().find(|id| self.roles[*id] == role)
     }
 
-    /// PK 优先由场外存活玩家投票，全桌平票时恢复全桌投票。
+    /// 公开记录使用固定座号，兼容主持人占座造成的空缺。
+    pub(super) fn seat_no(&self, id: &str) -> u32 {
+        self.seats
+            .iter()
+            .find(|s| s.actor_id == id)
+            .unwrap()
+            .seat_no
+    }
+
+    pub(super) fn all_voters_tied(&self) -> bool {
+        self.day.pk_candidates.len()
+            == self.alive.len()
+                - usize::from(
+                    self.revealed_idiot
+                        .as_ref()
+                        .is_some_and(|id| self.alive.contains(id)),
+                )
+    }
+
+    /// 翻牌白痴始终无票。所有有票席位都在 PK 时，允许候选人复投。
     fn can_vote(&self, actor: &str) -> bool {
-        self.stage == Stage::DayVote
-            || self.day.pk_candidates.len() == self.alive.len()
-            || !self.day.pk_candidates.iter().any(|id| id == actor)
+        self.revealed_idiot.as_deref() != Some(actor)
+            && (self.stage == Stage::DayVote
+                || self.all_voters_tied()
+                || !self.day.pk_candidates.iter().any(|id| id == actor))
     }
 
     /// 返回当前发言席，秘密行动阶段没有公开的活跃席。
     pub(super) fn active_speaker(&self) -> Option<&String> {
-        if self.stage.floor() == FloorMode::Sequential {
-            self.day.speaker_order.get(self.day.speaker_index)
-        } else {
-            None
+        match self.stage {
+            Stage::Shoot => self.shooter.as_ref(),
+            Stage::BadgeTransfer | Stage::SheriffOrder => self.sheriff.as_ref(),
+            Stage::LastWords => self.day.farewells.front(),
+            Stage::DaySpeech | Stage::DayPkSpeech | Stage::SheriffSpeech => {
+                self.day.speaker_order.get(self.day.speaker_index)
+            }
+            _ => None,
         }
     }
 
     /// 判断该席是否还有需要提交的阶段动作。
     pub(super) fn must_act(&self, actor: &str) -> bool {
+        if self.stage.floor() == FloorMode::Sequential {
+            return self.active_speaker().is_some_and(|id| id == actor);
+        }
         if !self.alive.contains(actor) {
             return false;
         }
         let role = self.roles[actor];
         match self.stage {
+            Stage::Matchmaking => role == Role::Cupid,
             Stage::Night => match role {
-                Role::Werewolf => !self.night.kills.contains_key(actor),
+                r if r.is_wolf() => {
+                    (r.in_pack() || self.hidden_has_knife())
+                        && !self.night.kills.contains_key(actor)
+                }
+                Role::Dreamer => self.night.dream.is_none(),
                 Role::Seer => !self.night.checked,
+                Role::Guard => !self.night.guard_done,
                 _ => false,
             },
             Stage::NightWitch => role == Role::Witch,
-            Stage::DaySpeech | Stage::DayPkSpeech => {
-                self.active_speaker().is_some_and(|id| id == actor)
+            Stage::SheriffSignup => !self.day.declarations.contains_key(actor),
+            Stage::SheriffWithdraw => {
+                self.day.candidates.iter().any(|id| id == actor)
+                    && !self.day.declarations.contains_key(actor)
+            }
+            Stage::SheriffVote => {
+                !self.day.candidates.iter().any(|id| id == actor)
+                    && !self.day.ballots.contains_key(actor)
             }
             Stage::DayVote | Stage::DayPkVote => {
                 self.can_vote(actor) && !self.day.ballots.contains_key(actor)
             }
-            Stage::Finished => false,
+            _ => false,
         }
     }
 
@@ -293,11 +580,27 @@ impl Board {
 
     /// 判定当前存活人数是否已满足任一阵营的胜利条件。
     pub(super) fn victory(&self) -> Option<VictoryResult> {
-        let wolf_alive = self.living_role(Role::Werewolf).is_some();
-        let villager_alive = self.living_role(Role::Villager).is_some();
+        // 宿主会在每次行动后查询胜负，须等猎人、狼王的连锁开枪全部处理完。
+        if self.shooter.is_some() {
+            return None;
+        }
+        // 混恋在场时三方争胜，狼队不能提前屠边，好人也必须清除情侣中的狼。
+        if self.mixed_pair() && self.pair_alive() {
+            return self.living().all(|id| self.team(id) == "lovers").then(|| {
+                self.result(
+                    "lovers",
+                    "lovers_survived",
+                    "人狼情侣共同存活，其他阵营全部出局，第三方获胜。",
+                )
+            });
+        }
+        let wolf_alive = self.living().any(|id| self.team(id) == "werewolf");
+        let villager_alive = self
+            .living()
+            .any(|id| self.team(id) == "good" && self.roles[id] == Role::Villager);
         let powers_alive = self
             .living()
-            .any(|id| matches!(self.roles[id], Role::Seer | Role::Witch));
+            .any(|id| self.team(id) == "good" && self.roles[id] != Role::Villager);
         let (team, reason, summary) = match self.config.victory_mode {
             _ if !wolf_alive => ("good", "wolves_eliminated", "所有狼人出局，好人阵营获胜。"),
             VictoryMode::SlaughterSide if !villager_alive => (
@@ -308,7 +611,7 @@ impl Board {
             VictoryMode::SlaughterSide if !powers_alive => (
                 "werewolf",
                 "powers_eliminated",
-                "所有神职出局，狼人阵营获胜。",
+                "好人阵营的神职全部出局，狼人阵营获胜。",
             ),
             VictoryMode::EliminateAll if !villager_alive && !powers_alive => (
                 "werewolf",
@@ -317,17 +620,21 @@ impl Board {
             ),
             _ => return None,
         };
-        Some(VictoryResult {
+        Some(self.result(team, reason, summary))
+    }
+
+    fn result(&self, team: &str, reason: &str, summary: &str) -> VictoryResult {
+        VictoryResult {
             winning_teams: vec![team.into()],
             winner_ids: self
                 .seats
                 .iter()
-                .filter(|seat| self.roles[&seat.actor_id].team() == team)
+                .filter(|seat| self.team(&seat.actor_id) == team)
                 .map(|seat| seat.actor_id.clone())
                 .collect(),
             reason: reason.into(),
             summary: summary.into(),
-        })
+        }
     }
 }
 
@@ -354,11 +661,19 @@ pub(super) fn personal(actor: &str) -> VisibilityScope {
 }
 
 impl Board {
-    /// 以产生事件时仍存活的狼队成员为收件人，出局玩家保留原身份但不再接收新消息。
+    pub(super) fn hidden_has_knife(&self) -> bool {
+        !self.living().any(|id| self.roles[id].in_pack())
+    }
+
+    /// 明狼与隐狼互不认人。接刀后隐狼只接收自己的刀口。
     pub(super) fn living_wolves(&self) -> VisibilityScope {
+        let solo = self.hidden_has_knife();
         VisibilityScope::Players {
-            targets: self.living()
-                .filter(|id| self.roles[*id] == Role::Werewolf)
+            targets: self
+                .living()
+                .filter(|id| {
+                    self.roles[*id].in_pack() || (solo && self.roles[*id] == Role::HiddenWolf)
+                })
                 .map(Into::into)
                 .collect(),
         }

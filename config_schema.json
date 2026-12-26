@@ -3,6 +3,81 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "cupid_mode": {
+      "title": "丘比特与情侣",
+      "description": "替换一名村民。情侣一人出局，另一人殉情。同阵营各按原阵营结算。人狼恋与丘比特组成第三方，需情侣存活且其他阵营全部出局。",
+      "type": "string",
+      "oneOf": [
+        { "const": "off", "title": "关闭" },
+        { "const": "free", "title": "自由牵线 · 任选两人" },
+        { "const": "mixed", "title": "必成人狼恋 · 指定一人，随机配对" }
+      ],
+      "default": "off"
+    },
+    "sheriff": {
+      "title": "警长竞选",
+      "description": "首日公布死讯并处理遗言后竞选。警长决定白天发言方向并最后总结，放逐与 PK 票计 1.5 票。",
+      "type": "boolean",
+      "default": true
+    },
+    "wolf_explode": {
+      "title": "允许狼人自爆",
+      "description": "隐狼以外的狼牌可在自己的竞选、白天或 PK 发言时自爆出局，结束当天。关闭后白狼王也不能自爆带人。",
+      "type": "boolean",
+      "default": true
+    },
+    "last_words": {
+      "title": "出局遗言",
+      "description": "每人一次，最多 256 字，可跳过。自爆、翻牌留场或已决出胜负时不留遗言。",
+      "type": "string",
+      "oneOf": [
+        { "const": "off", "title": "关闭" },
+        { "const": "standard", "title": "首夜死者和每次放逐者" },
+        { "const": "all", "title": "所有出局者（自爆者除外）" }
+      ],
+      "default": "standard"
+    },
+    "custom_roles": {
+      "title": "自选神职",
+      "description": "固定预言家、女巫。推荐 6～8 人不加神职，9～10 人加猎人，11～13 人加猎人、守卫，14～16 人再加白痴。开启后改为手选。",
+      "type": "boolean",
+      "default": false
+    },
+    "extras": {
+      "title": "额外神职",
+      "description": "每项替换一名村民。7～9 人最多选一项，10～12 人两项，13 人起三项。",
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 3,
+      "default": [],
+      "items": {
+        "oneOf": [
+          { "const": "hunter", "title": "猎人", "description": "出局可开枪带走一人，中毒或殉情时不能开枪。" },
+          { "const": "guard", "title": "守卫", "description": "可自守、空守，不可连守。同守同救抵消，不能防毒。" },
+          { "const": "idiot", "title": "白痴", "description": "被放逐时翻牌留场，此后可发言，不能投票或被放逐。" },
+          { "const": "knight", "title": "骑士", "description": "限一次，常规白天发言时决斗。命中狼牌令其出局并入夜，否则自己出局。" },
+          { "const": "dreamer", "title": "摄梦人", "description": "每夜指定一名其他玩家免疫刀毒。连梦同一人或摄梦人当夜出局，梦游者出局。" }
+        ]
+      }
+    },
+    "wolf_king": {
+      "title": "加入狼王",
+      "description": "用狼王替换一名普通狼人，狼队总人数不变。狼王被刀、放逐或枪击出局可开枪带走一人。",
+      "type": "boolean",
+      "default": false
+    },
+    "white_wolf_king": {
+      "title": "加入白狼王",
+      "description": "替换一名普通狼人。可在自爆时带走一名其他存活玩家。关闭自爆后不能带人。",
+      "type": "boolean",
+      "default": false
+    },
+    "hidden_wolf": {
+      "title": "加入隐狼",
+      "description": "替换一名普通狼人。与其他狼牌互不认人，查验显示非狼，不密聊、不自爆，其他狼牌全部出局后独自投刀。",
+      "type": "boolean",
+      "default": false
+    },
     "witch_allow_self_save": {
       "title": "女巫可自救",
       "description": "女巫被狼人袭击时可以对自己使用解药。",
@@ -39,5 +114,33 @@
       "maximum": 2,
       "default": 1
     }
-  }
+  },
+  "x-atp": {
+    "cupid_mode": { "activeWhen": { "players": [8, 16] } },
+    "custom_roles": { "activeWhen": { "players": [7, 16] } },
+    "extras": {
+      "activeWhen": { "all": [{ "players": [7, 16] }, { "equals": ["custom_roles", true] }] },
+      "cases": [
+        { "when": { "players": [7, 9] }, "maxItems": 1 },
+        { "when": { "players": [10, 12] }, "maxItems": 2 }
+      ]
+    },
+    "wolf_king": { "activeWhen": { "players": [9, 16] } },
+    "white_wolf_king": { "activeWhen": { "players": [9, 16] } },
+    "hidden_wolf": { "activeWhen": { "players": [9, 16] } }
+  },
+  "x-presets": [
+    { "title": "按人数推荐", "config": {} },
+    { "title": "白狼王与骑士", "when": { "players": [9, 16] }, "config": { "custom_roles": true, "extras": ["knight"], "white_wolf_king": true, "wolf_explode": true } },
+    { "title": "隐狼与摄梦人", "when": { "players": [9, 16] }, "config": { "custom_roles": true, "extras": ["dreamer"], "hidden_wolf": true } },
+    { "title": "白狼王隐狼 · 骑士摄梦", "when": { "players": [10, 16] }, "config": { "custom_roles": true, "extras": ["knight", "dreamer"], "white_wolf_king": true, "hidden_wolf": true, "wolf_explode": true } },
+    { "title": "丘比特牵线", "when": { "players": [8, 16] }, "config": { "cupid_mode": "free" } },
+    { "title": "人狼恋 · 三方对决", "when": { "players": [8, 16] }, "config": { "cupid_mode": "mixed" } },
+    { "title": "经典简局", "config": { "sheriff": false, "wolf_explode": false, "last_words": "off" } },
+    { "title": "预女猎", "when": { "players": [7, 16] }, "config": { "custom_roles": true, "extras": ["hunter"] } },
+    { "title": "预女猎白", "when": { "players": [10, 16] }, "config": { "custom_roles": true, "extras": ["hunter", "idiot"] } },
+    { "title": "狼王守卫", "when": { "players": [10, 16] }, "config": { "custom_roles": true, "extras": ["hunter", "guard"], "wolf_king": true } },
+    { "title": "五神狼王", "when": { "players": [13, 16] }, "config": { "custom_roles": true, "extras": ["hunter", "guard", "idiot"], "wolf_king": true } },
+    { "title": "屠城决战", "config": { "victory_mode": "eliminate_all", "allow_wolf_empty_kill": false } }
+  ]
 }

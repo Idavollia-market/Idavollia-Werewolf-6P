@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="412" viewBox="0 0 240 412">
+  <defs><radialGradient id="sky"><stop stop-color="#40649b"/><stop offset="1" stop-color="#10162e"/></radialGradient></defs>
+  <rect width="240" height="412" rx="16" fill="#111831"/>
+  <rect x="8" y="8" width="224" height="396" rx="12" fill="url(#sky)" stroke="#91e5dc" stroke-width="2"/>
+  <path d="M12 350 47 293 83 328 139 275 176 319 205 306 228 343V390H12Z" fill="#202c46"/>
+  <path d="M12 334 57 366 99 341 155 372 211 342 228 363V390H12Z" fill="#121831"/>
+  <g fill="none" stroke="#91e5dc" opacity=".5"><path d="M19 83V19H83m74 0h64v64M19 329v64H83m74 0h64v-64"/><circle cx="120" cy="180" r="96"/><circle cx="120" cy="180" r="90"/></g>
+  <g fill="#91e5dc" stroke="#91e5dc" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M151 107a75 75 0 1 0 42 94 63 63 0 0 1-42-94Z" stroke="none" fill="#ffdfad"/>
+    <path d="M71 178Q120 126 169 178 120 231 71 178Z" fill="#1a2549"/>
+    <circle cx="120" cy="178" r="18" fill="#517ab3"/><circle cx="120" cy="178" r="10" fill="#112240" stroke="none"/>
+    <circle cx="126" cy="172" r="4" fill="#fff" stroke="none"/>
+    <path d="m165 116 5 14 13 5-13 5-5 14-5-14-13-5 13-5Z" fill="#fff1ca" stroke="none"/>
+    <path d="m107 143-6-12m19 10v-16m13 18 5-12" fill="none"/>
+  </g>
+  <path fill="#fce4b3" d="m120 18 3 10 10 3-10 3-3 10-3-10-10-3 10-3Zm-75 42 5 5-5 5-5-5Zm150 0 5 5-5 5-5-5Zm-75 299 5 13 13 5-13 5-5 13-5-13-13-5 13-5Z"/>
+</svg>

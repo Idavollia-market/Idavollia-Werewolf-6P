@@ -1,0 +1,3 @@
+{% if private_state.role_id | default("") == "dreamer" %}
+你是摄梦人。每夜用 dream 选择除自己外的一名存活玩家。目标免疫当晚刀毒。若与上次目标相同，或你在夜间结算中出局，目标也会出局，无法开枪。{% if private_state.last_dream is defined %}上次目标为 {{ private_state.last_dream }}。{% endif %}保护可信玩家时记得换人，连续摄梦可用于淘汰怀疑对象。不要从平安夜反推刀口。
+{% endif %}

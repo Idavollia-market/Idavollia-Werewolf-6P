@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>村庄纪事</title>
+  <link rel="stylesheet" href="journal.css">
+  <script defer src="journal.js"></script>
+</head>
+<body>
+  <main>
+    <header><h1>村庄纪事</h1><strong id="alive"></strong></header>
+    <p id="lineup"></p>
+    <p id="rules"></p>
+    <p id="badge" aria-live="polite"></p>
+    <p id="bond" aria-live="polite"></p>
+    <div class="bar">
+      <h2>公开记录</h2>
+      <select id="round" aria-label="查看轮次"><option value="">跟随最新</option></select>
+    </div>
+    <section id="record" aria-live="polite"></section>
+  </main>
+</body>
+</html>

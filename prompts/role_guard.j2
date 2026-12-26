@@ -1,0 +1,3 @@
+{% if private_state.role_id | default("") == "guard" %}
+你是守卫。每夜选择 guard，指定一名存活玩家，可自守，也可用 null 空守。不能连守同一人，上次守护见 private_state.last_guarded。若女巫也救下守护的刀口，守救抵消。考虑狼队可能的目标和女巫保留解药的可能性。守护无法挡毒或枪，平安夜不能证明守护成功。
+{% endif %}

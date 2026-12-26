@@ -1,0 +1,3 @@
+{% if private_state.role_id | default("") == "cupid" %}
+你是丘比特。首夜先用 cupid_link 牵线，允许自连。按动作字段选择目标。必成人狼恋使用 target_id 选一人，另一人从对立阵营随机选出。自由牵线用 target_ids 一次选两个不同席位。也可用 cupid_random 随机牵线。通过 private_state.bond 确认结果。同阵营情侣不会改变你作为好人神职的目标，不要把两人都当成好人。人狼恋时你和情侣组成第三方，设法保护两人并淘汰其他玩家。
+{% endif %}

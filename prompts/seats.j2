@@ -1,2 +1,5 @@
+本局阵容：{{ public_state.lineup }}。
+{% if private_state.bond is defined %}私密牵线结果：{% for p in players if p.actor_id in private_state.bond.lovers %}{{ p.seat_no }}号{% if not loop.last %}和{% endif %}{% endfor %}是情侣。{% if private_state.team_id == "lovers" %}你属于第三方，丘比特为 {{ private_state.bond.cupid_id }}。保护情侣，消灭所有外人，以此为最高目标。不要自爆或误伤己方。{% else %}同阵营牵线，按底牌原阵营争胜。{% endif %}不要直接公开牵线记录。{% endif %}
+{% if public_state.revealed_idiot is defined %}已翻牌白痴：{{ public_state.revealed_idiot }}。{% endif %}
 当前存活（固定座号）：{% for p in players if p.actor_id in public_state.alive_ids %}{{ p.seat_no }}号{% if not loop.last %}、{% endif %}{% endfor %}。
 {% if public_state.last_dawn is defined %}第{{ public_state.last_dawn.round_num }}轮黎明：{% if public_state.last_dawn.peaceful %}平安夜{% else %}{% for p in players if p.actor_id in public_state.last_dawn.deaths %}{{ p.seat_no }}号{% if not loop.last %}、{% endif %}{% endfor %}出局{% endif %}。{% endif %}

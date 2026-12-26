@@ -78,7 +78,7 @@ impl Board {
                         peek.result = Some(if is_wolf {
                             "查验：狼人".into()
                         } else {
-                            "查验：好人".into()
+                            "查验：非狼".into()
                         });
                         peek.hold_ms = Some(760);
                         cues.push(peek);
@@ -131,7 +131,7 @@ impl Board {
                         group = group.saturating_add(1);
                     }
                 }
-                "player_spoke" => {
+                "player_spoke" | "speech_passed" | "last_words" => {
                     if let Some(actor) = event.actor_id.as_deref() {
                         let mut speaker = cue(MotionKind::Speaker, group);
                         speaker.from = Some(BoardAnchor::Seat {
@@ -147,20 +147,49 @@ impl Board {
                         group = group.saturating_add(1);
                     }
                 }
-                "vote_tally" => {
+                "sheriff_result" | "badge_changed" => {
+                    let mut badge = cue(MotionKind::Float, group);
+                    if let Some(id) = event.payload["target_id"].as_str() {
+                        badge.to = Some(BoardAnchor::Seat {
+                            actor_id: id.into(),
+                        });
+                        badge.result = Some("获得警徽".into());
+                    } else {
+                        badge.result = Some("本局无警长".into());
+                    }
+                    cues.push(badge);
+                    group = group.saturating_add(1);
+                }
+                "vote_tally" | "sheriff_tally" => {
                     if let Some(ballots) = event.payload["ballots"].as_object() {
                         let mut counts = BTreeMap::<&str, i64>::new();
                         for target in ballots.values().filter_map(|v| v.as_str()) {
                             *counts.entry(target).or_default() += 1;
                         }
+                        let extra = event.payload["sheriff_id"]
+                            .as_str()
+                            .and_then(|id| ballots.get(id))
+                            .and_then(|v| v.as_str());
                         for (target, votes) in counts {
-                            let mut count = cue(MotionKind::Count, group);
+                            let weighted = extra == Some(target);
+                            let mut count = cue(
+                                if weighted {
+                                    MotionKind::Float
+                                } else {
+                                    MotionKind::Count
+                                },
+                                group,
+                            );
                             count.to = Some(BoardAnchor::Seat {
                                 actor_id: target.into(),
                             });
-                            count.title = Some("得票".into());
-                            count.count_from = Some(0);
-                            count.count_to = Some(votes);
+                            if weighted {
+                                count.result = Some(format!("{votes}.5 票"));
+                            } else {
+                                count.title = Some("得票".into());
+                                count.count_from = Some(0);
+                                count.count_to = Some(votes);
+                            }
                             cues.push(count);
                         }
                         group = group.saturating_add(1);
@@ -177,13 +206,38 @@ impl Board {
                         group = group.saturating_add(1);
                     }
                 }
-                "player_exiled" => {
-                    if let Some(target) = event.payload["target_id"].as_str() {
-                        let mut elim = cue(MotionKind::Eliminate, group);
+                "shot" | "idiot_revealed" | "player_exiled" | "wolf_exploded" | "heartbreak"
+                | "white_wolf_take" | "knight_duel" => {
+                    let key = if event.event_type == "knight_duel" {
+                        "loser_id"
+                    } else {
+                        "target_id"
+                    };
+                    if let Some(target) = event.payload[key].as_str() {
+                        let mut elim = cue(
+                            if event.event_type == "idiot_revealed" {
+                                MotionKind::Highlight
+                            } else {
+                                MotionKind::Eliminate
+                            },
+                            group,
+                        );
                         elim.to = Some(BoardAnchor::Seat {
                             actor_id: target.into(),
                         });
-                        elim.result = Some("被放逐".into());
+                        elim.result = Some(
+                            match event.event_type.as_str() {
+                                "shot" => "中枪出局",
+                                "heartbreak" => "殉情出局",
+                                "white_wolf_take" => "白狼王带走",
+                                "knight_duel" if event.payload["hit"] == true => "骑士命中狼牌",
+                                "knight_duel" => "决斗失败，骑士出局",
+                                "wolf_exploded" => "狼人自爆",
+                                "idiot_revealed" => "白痴翻牌 · 留场失票",
+                                _ => "被放逐",
+                            }
+                            .into(),
+                        );
                         cues.push(elim);
                         group = group.saturating_add(1);
                     }

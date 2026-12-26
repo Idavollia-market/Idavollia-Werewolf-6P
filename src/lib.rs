@@ -12,6 +12,8 @@ extern crate alloc;
 extern crate std;
 
 mod actions;
+mod council;
+mod cupid;
 mod presentation;
 mod state;
 mod view;
@@ -20,12 +22,12 @@ use alloc::vec::Vec;
 use plugin_sdk::{AtpPlugin, PluginRng, abi::*, export_plugin};
 use serde_json::json;
 
-use state::{Board, Config, Role, event, personal};
+use state::{Board, Config, event, personal};
 
 const MIN_PLAYERS: usize = 6;
-const MAX_PLAYERS: usize = 8;
+const MAX_PLAYERS: usize = 16;
 
-/// 按权威状态裁决 6 至 8 人对局，增设席位由村民补足。
+/// 按权威状态裁决 6 至 16 人对局。
 #[derive(Default)]
 pub struct WerewolfGame;
 
@@ -53,20 +55,11 @@ impl AtpPlugin for WerewolfGame {
         {
             return Err(AbiError::new(
                 "invalid_players",
-                "需要 6 至 8 个标识与座次各不相同的参战席位",
+                "需要 6 至 16 个标识与座次各不相同的参战席位",
             ));
         }
 
-        // 保留六人局洗牌前的角色顺序，以沿用既有种子的发牌结果。
-        let mut roles = Vec::from([
-            Role::Werewolf,
-            Role::Werewolf,
-            Role::Villager,
-            Role::Villager,
-            Role::Seer,
-            Role::Witch,
-        ]);
-        roles.resize(count, Role::Villager);
+        let mut roles = config.deck(count)?;
         rng.shuffle(&mut roles);
         let seats: Vec<_> = input
             .players
@@ -149,11 +142,17 @@ impl AtpPlugin for WerewolfGame {
     ) -> Result<ApplyActionOutput, AbiError> {
         let mut state = input.state;
         let mut board = Board::decode(state.data)?;
+        let matchmaking = board.stage == state::Stage::Matchmaking;
         let action = board
             .parse_action(&input.actor_id, &input.action)
             .map_err(|e| e.abi())?;
         let mut events = Vec::new();
         board.apply(&input.actor_id, action, rng, &mut events)?;
+        if matchmaking {
+            for (id, identity) in &mut state.identities {
+                identity.team_id = Some(board.team(id).into());
+            }
+        }
         let phase = board.phase();
         // 逐席发言共享阶段名，每次过麦仍需让房间重新计时并拒绝过期动作。
         let reenter_phase = phase.name == state.phase.name

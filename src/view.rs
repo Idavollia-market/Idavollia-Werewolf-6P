@@ -4,16 +4,43 @@
 //!   1. 为玩家、观众和授权复盘裁剪角色信息与夜间数据。
 //!   2. 声明椭圆桌席位、当前合法动作和按住查看的秘密抽屉。
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 use plugin_sdk::abi::*;
 use serde_json::{Value, json};
 
 use super::{
     actions::{MAX_TEXT, MAX_WOLF_CHAT},
-    state::{Board, Role, Stage},
+    state::{Board, CupidMode, Role, Stage},
 };
 
 impl Board {
+    /// 固定顺序展示人数配置，避免按发牌顺序暴露身份。
+    fn lineup(&self) -> String {
+        use Role::*;
+        [
+            Werewolf,
+            WolfKing,
+            WhiteWolfKing,
+            HiddenWolf,
+            Seer,
+            Witch,
+            Hunter,
+            Guard,
+            Idiot,
+            Knight,
+            Dreamer,
+            Cupid,
+            Villager,
+        ]
+        .into_iter()
+        .filter_map(|r| {
+            let n = self.roles.values().filter(|role| **role == r).count();
+            (n > 0).then(|| format!("{}×{n}", role_name(r)))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+
     /// 参战玩家须同时匹配权威席位、角色和阵营，才能接收其秘密。
     pub(super) fn player_role(&self, viewer: &ViewerContext) -> Option<Role> {
         if viewer.access != ViewerAccess::Player {
@@ -21,7 +48,7 @@ impl Board {
         }
         let role = *self.roles.get(&viewer.viewer_id)?;
         (viewer.role_id.as_deref() == Some(role.id())
-            && viewer.team_id.as_deref() == Some(role.team()))
+            && viewer.team_id.as_deref() == Some(self.team(&viewer.viewer_id)))
         .then_some(role)
     }
 
@@ -35,12 +62,11 @@ impl Board {
         )
     }
 
-    /// 对其他席位统一显示夜晚，女巫行动资格只发给本人。
+    /// 对其他席位统一显示夜晚，丘比特、女巫的行动阶段只发给本人和主持视角。
     pub(super) fn visible_stage(&self, viewer: &ViewerContext) -> Stage {
-        if self.stage == Stage::NightWitch
+        if matches!(self.stage, Stage::NightWitch | Stage::Matchmaking)
             && !Self::privileged(viewer)
-            && !(self.player_role(viewer) == Some(Role::Witch)
-                && self.alive.contains(&viewer.viewer_id))
+            && !(self.player_role(viewer).is_some() && self.must_act(&viewer.viewer_id))
         {
             Stage::Night
         } else {
@@ -52,6 +78,27 @@ impl Board {
     pub(super) fn public_state(&self) -> Value {
         let mut public = serde_json::Map::new();
         public.insert("summary".into(), json!(self.public_summary()));
+        public.insert("lineup".into(), json!(self.lineup()));
+        public.insert("rules".into(), self.config.public_rules());
+        if let Some(id) = &self.sheriff {
+            public.insert("sheriff_id".into(), json!(id));
+        }
+        if !self.day.candidates.is_empty() {
+            public.insert("sheriff_candidates".into(), json!(self.day.candidates));
+            public.insert("sheriff_runoff".into(), json!(self.day.runoff));
+        }
+        if self.stage == Stage::DaySpeech {
+            public.insert("speaker_order".into(), json!(self.day.speaker_order));
+        }
+        if !self.journal.is_empty() {
+            public.insert("journal".into(), json!(self.journal));
+        }
+        if let Some(id) = &self.revealed_idiot {
+            public.insert("revealed_idiot".into(), json!(id));
+        }
+        if let Some(id) = &self.revealed_knight {
+            public.insert("revealed_knight".into(), json!(id));
+        }
         public.insert("alive_ids".into(), json!(self.living().collect::<Vec<_>>()));
         if let Some(round_num) = self.dawn_round {
             public.insert(
@@ -69,7 +116,7 @@ impl Board {
         if !self.day.tallies.is_empty() {
             public.insert("vote_tallies".into(), json!(self.day.tallies));
         }
-        if !self.day.pk_candidates.is_empty() {
+        if matches!(self.stage, Stage::DayPkSpeech | Stage::DayPkVote) {
             public.insert("pk_candidates".into(), json!(self.day.pk_candidates));
         }
         if let Some(exiled) = &self.day.exiled {
@@ -77,6 +124,10 @@ impl Board {
         }
         if self.stage == Stage::Finished {
             public.insert("revealed_roles".into(), json!(self.roles));
+            if let Some(pair) = &self.lovers {
+                public.insert("revealed_lovers".into(), json!(pair));
+                public.insert("revealed_teams".into(), json!(self.teams()));
+            }
             if let Some(victory) = self.victory() {
                 public.insert("victory".into(), json!(victory));
             }
@@ -87,14 +138,10 @@ impl Board {
     /// 秘密投影，普通观众只收到空对象；未产生的夜间/查验字段省略。
     pub(super) fn private_state(&self, viewer: &ViewerContext) -> Value {
         if Self::privileged(viewer) {
-            let teams = self
-                .roles
-                .iter()
-                .map(|(actor, role)| (actor, role.team()))
-                .collect::<alloc::collections::BTreeMap<_, _>>();
             return json!({
-                "roles": self.roles, "teams": teams, "night": self.night, "seer_checks": self.seer_checks,
+                "roles": self.roles, "teams": self.teams(), "lovers":self.lovers, "night": self.night, "seer_checks": self.seer_checks,
                 "antidote": self.antidote, "poison": self.poison, "pending_ballots": self.day.ballots,
+                "last_guarded": self.last_guarded, "last_dream": self.last_dream,
             });
         }
         let Some(role) = self.player_role(viewer) else {
@@ -102,22 +149,28 @@ impl Board {
         };
         let mut private = serde_json::Map::new();
         private.insert("role_id".into(), json!(role.id()));
-        private.insert("team_id".into(), json!(role.team()));
-        if matches!(self.stage, Stage::DayVote | Stage::DayPkVote) {
-            if let Some(target) = self.day.ballots.get(&viewer.viewer_id) {
-                private.insert("own_ballot".into(), json!(target));
-            }
+        private.insert("team_id".into(), json!(self.team(&viewer.viewer_id)));
+        if let Some(info) = self.bond_info(&viewer.viewer_id) {
+            private.insert("bond".into(), info);
+        }
+        if let Some(decision) = self.day.declarations.get(&viewer.viewer_id) {
+            private.insert("own_declaration".into(), json!(decision));
+        }
+        if matches!(
+            self.stage,
+            Stage::DayVote | Stage::DayPkVote | Stage::SheriffVote
+        ) && let Some(target) = self.day.ballots.get(&viewer.viewer_id)
+        {
+            private.insert("own_ballot".into(), json!(target));
         }
         match role {
-            Role::Werewolf => {
+            Role::Werewolf | Role::WolfKing | Role::WhiteWolfKing => {
                 private.insert(
                     "wolf_teammates".into(),
                     json!(
                         self.roles
                             .iter()
-                            .filter(
-                                |(id, role)| *id != &viewer.viewer_id && **role == Role::Werewolf,
-                            )
+                            .filter(|(id, role)| *id != &viewer.viewer_id && role.in_pack())
                             .map(|(id, _)| id)
                             .collect::<Vec<_>>()
                     ),
@@ -144,7 +197,33 @@ impl Board {
                     private.insert("knife_target_id".into(), json!(self.night.knife));
                 }
             }
-            Role::Villager => {}
+            Role::Guard => {
+                if let Some(id) = &self.last_guarded {
+                    private.insert("last_guarded".into(), json!(id));
+                }
+                if matches!(self.stage, Stage::Night | Stage::NightWitch) && self.night.guard_done {
+                    private.insert("guard_target".into(), json!(self.night.guarded));
+                }
+            }
+            Role::HiddenWolf => {
+                if self.alive.contains(&viewer.viewer_id) {
+                    private.insert("has_knife".into(), json!(self.hidden_has_knife()));
+                    if let Some(target) = self.night.kills.get(&viewer.viewer_id) {
+                        private.insert("own_knife".into(), json!(target));
+                    }
+                }
+            }
+            Role::Dreamer => {
+                if let Some(id) = &self.last_dream {
+                    private.insert("last_dream".into(), json!(id));
+                }
+                if matches!(self.stage, Stage::Night | Stage::NightWitch)
+                    && let Some(id) = &self.night.dream
+                {
+                    private.insert("dream_target".into(), json!(id));
+                }
+            }
+            Role::Villager | Role::Hunter | Role::Idiot | Role::Cupid | Role::Knight => {}
         }
         Value::Object(private)
     }
@@ -158,7 +237,7 @@ impl Board {
                 self.offer_actions(&viewer.viewer_id, role, &mut offers);
             }
             offers.ui.push(UiDirective::SecretDrawer {
-                entries: self.secret_entries(role, &private_state),
+                entries: self.secret_entries(&viewer.viewer_id, role, &private_state),
                 press_to_reveal: true,
             });
         } else if Self::privileged(&viewer) {
@@ -170,7 +249,16 @@ impl Board {
                         let role = self.roles[&seat.actor_id];
                         role_entry(
                             &seat.display_name,
-                            &format!("{} · {}", role_name(role), role.team()),
+                            &format!(
+                                "{} · {}{}",
+                                role_name(role),
+                                team_name(self.team(&seat.actor_id)),
+                                if self.partner(&seat.actor_id).is_some() {
+                                    " · 情侣"
+                                } else {
+                                    ""
+                                }
+                            ),
                             role,
                         )
                     })
@@ -178,7 +266,10 @@ impl Board {
                 press_to_reveal: false,
             });
         }
-        offers.ui.insert(0, self.table_scene());
+        let public_state = self.public_state();
+        offers
+            .ui
+            .insert(0, self.table_scene(&offers.actions, &public_state));
         let stage = self.visible_stage(&viewer);
         ProjectedView {
             room_id: self.room_id.clone(),
@@ -189,7 +280,7 @@ impl Board {
             floor_mode: stage.floor(),
             active_speaker_id: self.active_speaker().cloned(),
             players: self.seats.clone(),
-            public_state: self.public_state(),
+            public_state,
             private_state,
             allowed_actions: offers.actions,
             ui_directives: offers.ui,
@@ -197,7 +288,7 @@ impl Board {
     }
 
     /// 终局公开角色牌，终局前由相应权限的私密抽屉展示。
-    fn table_scene(&self) -> UiDirective {
+    fn table_scene(&self, offers: &[AllowedAction], public: &Value) -> UiDirective {
         let show_roles = self.stage == Stage::Finished;
         let seats = self
             .seats
@@ -207,13 +298,68 @@ impl Board {
                 let alive = self.alive.contains(actor);
                 let role = show_roles.then(|| self.roles[actor]);
                 let mut badges = Vec::new();
+                if show_roles && self.partner(actor).is_some() {
+                    badges.push(TableBadge {
+                        label: "情侣".into(),
+                        tone: BadgeTone::Neutral,
+                    });
+                }
+                if show_roles && self.team(actor) == "lovers" {
+                    badges.push(TableBadge {
+                        label: "第三方".into(),
+                        tone: BadgeTone::Neutral,
+                    });
+                }
+                if self.sheriff.as_ref() == Some(actor) {
+                    badges.push(TableBadge {
+                        label: "警长".into(),
+                        tone: BadgeTone::Neutral,
+                    });
+                }
+                if self.day.candidates.contains(actor) {
+                    badges.push(TableBadge {
+                        label: if self.day.runoff {
+                            "竞选 PK"
+                        } else {
+                            "上警"
+                        }
+                        .into(),
+                        tone: BadgeTone::Neutral,
+                    });
+                }
+                if self.stage == Stage::LastWords && self.active_speaker() == Some(actor) {
+                    badges.push(TableBadge {
+                        label: "遗言".into(),
+                        tone: BadgeTone::Neutral,
+                    });
+                }
                 if !alive {
                     badges.push(TableBadge {
                         label: "出局".into(),
                         tone: BadgeTone::Danger,
                     });
                 }
-                if self.day.pk_candidates.contains(actor) {
+                if self.revealed_knight.as_ref() == Some(actor) {
+                    badges.push(TableBadge {
+                        label: "骑士 · 已决斗".into(),
+                        tone: BadgeTone::Neutral,
+                    });
+                }
+                if self.revealed_idiot.as_ref() == Some(actor) {
+                    badges.push(TableBadge {
+                        label: "白痴 · 无票".into(),
+                        tone: BadgeTone::Neutral,
+                    });
+                }
+                if self.shooter.as_ref() == Some(actor) {
+                    badges.push(TableBadge {
+                        label: "开枪".into(),
+                        tone: BadgeTone::Danger,
+                    });
+                }
+                if matches!(self.stage, Stage::DayPkSpeech | Stage::DayPkVote)
+                    && self.day.pk_candidates.contains(actor)
+                {
                     badges.push(TableBadge {
                         label: "PK".into(),
                         tone: BadgeTone::Neutral,
@@ -250,20 +396,89 @@ impl Board {
                 }
             })
             .collect();
-        layout(item(StageComponent::TableScene {
-            actions: Vec::new(),
+        let actions = offers
+            .iter()
+            .filter_map(|offer| {
+                let field = ["target_id", "target_ids"]
+                    .into_iter()
+                    .find(|key| offer.payload_schema["properties"].get(*key).is_some())?;
+                Some(TableAction::new(
+                    &offer.action_type,
+                    vec![TableBinding::seats(field)],
+                ))
+            })
+            .collect();
+        let night = matches!(
+            self.stage,
+            Stage::Matchmaking | Stage::Night | Stage::NightWitch
+        );
+        let caption = format!(
+            "第 {} {} · 存活 {}/{}",
+            self.round,
+            if night { "夜" } else { "天" },
+            self.alive.len(),
+            self.seats.len()
+        );
+        let table = item(StageComponent::TableScene {
+            actions,
             seats,
-            zones: Vec::new(),
-        }))
+            zones: vec![TableZone {
+                id: "cycle".into(),
+                slot: TableSlot::Center,
+                label: "昼夜".into(),
+                count: None,
+                tokens: None,
+                cards: vec![TableCard {
+                    instance_id: None,
+                    asset_id: if night { "phase-night" } else { "phase-day" }.into(),
+                    alt: caption.clone(),
+                    caption: Some(caption),
+                    detail: Some(format!(
+                        "{}\n{}",
+                        public["lineup"].as_str().unwrap_or_default(),
+                        public["summary"].as_str().unwrap_or_default()
+                    )),
+                    detail_placement: None,
+                    face_down: false,
+                    value: None,
+                }],
+            }],
+        })
+        .width(fr(2))
+        .min_width(500)
+        .height(vh(90));
+        let journal = item(StageComponent::NamedSandboxPanel {
+            panel_id: "journal".into(),
+        })
+        .width(fr(1))
+        .min_width(254)
+        .max_width(368)
+        .height(auto());
+        layout(row([table, journal]))
     }
 
     fn public_summary(&self) -> String {
         let mut summary = format!("{} 人存活", self.alive.len());
+        if let Some(id) = &self.sheriff {
+            summary.push_str(&format!(" · 警长 {} 号", self.seat_no(id)));
+        }
+        match self.stage {
+            Stage::SheriffSignup => summary.push_str(" · 同时选择是否上警，收齐后公布"),
+            Stage::SheriffWithdraw => summary.push_str(" · 候选人同时决定是否退水"),
+            Stage::SheriffVote => summary.push_str(" · 警下玩家投票，可弃票"),
+            Stage::SheriffSpeech if self.day.runoff => {
+                summary.push_str(" · 竞选加赛，再平票则无警长")
+            }
+            Stage::SheriffOrder => summary.push_str(" · 警长选择发言方向，最后总结"),
+            Stage::BadgeTransfer => summary.push_str(" · 等待原警长移交或撕毁警徽"),
+            Stage::LastWords => summary.push_str(" · 出局玩家可留遗言或跳过"),
+            _ => {}
+        }
         if matches!(self.stage, Stage::DayPkSpeech | Stage::DayPkVote) {
-            let rule = if self.day.pk_candidates.len() == self.alive.len() {
-                "全员平票，全体存活玩家复投"
+            let rule = if self.all_voters_tied() {
+                "全员平票，全体有票玩家复投"
             } else {
-                "仅非候选的存活玩家复投"
+                "仅候选人以外的有票玩家复投"
             };
             summary.push_str(&format!(" · 第 {} 次 PK，{rule}", self.day.pk_round));
         }
@@ -287,20 +502,72 @@ impl Board {
         {
             summary.push_str(&format!(" · 放逐：{}", seat.display_name));
         }
-        if self.stage == Stage::Finished {
-            if let Some(victory) = self.victory() {
-                summary.push_str(&format!(" · {}", victory.summary));
+        if let Some(log) = self.journal.last() {
+            if let Some(duel) = &log.duel {
+                summary.push_str(&format!(
+                    " · {} 号骑士决斗 {} 号，{}",
+                    duel.knight,
+                    duel.target,
+                    if duel.hit {
+                        "命中狼牌，目标出局"
+                    } else {
+                        "目标非狼，骑士出局"
+                    }
+                ));
             }
+            if let (Some(seat), Some(target)) = (log.exploded, log.taken) {
+                summary.push_str(&format!(" · {seat} 号白狼王自爆带走 {target} 号"));
+            } else if let Some(seat) = log.exploded {
+                summary.push_str(&format!(" · {seat} 号狼人自爆"));
+            }
+            if let Some((_, seat)) = log.heartbreak {
+                summary.push_str(&format!(" · {seat} 号殉情出局"));
+            }
+            if let Some(seat) = log.revealed {
+                summary.push_str(&format!(" · {seat} 号白痴翻牌，失去投票权"));
+            }
+            for (seat, target) in &log.shots {
+                if let Some(target) = target {
+                    summary.push_str(&format!(" · {seat} 号开枪，{target} 号出局"));
+                } else {
+                    summary.push_str(&format!(" · {seat} 号放弃开枪"));
+                }
+            }
+        }
+        if self.stage == Stage::Finished
+            && let Some(victory) = self.victory()
+        {
+            summary.push_str(&format!(" · {}", victory.summary));
         }
         summary
     }
 
     fn offer_actions(&self, actor: &str, role: Role, offers: &mut Offers) {
         match self.stage {
-            Stage::Night if role == Role::Werewolf => {
+            Stage::Matchmaking => {
+                if self.config.cupid_mode == CupidMode::Mixed {
+                    offers.target(
+                        "cupid_link",
+                        "指定一人，随机匹配人狼恋",
+                        "首位情侣（可选自己）",
+                        &self.seats,
+                        self.living().collect(),
+                        None,
+                    );
+                } else {
+                    let choices: Vec<_> = self.seats.iter().map(|s| json!({"const":s.actor_id,"title":format!("{}号 · {}",s.seat_no,s.display_name)})).collect();
+                    offers.add("cupid_link","牵线两人",json!({
+                        "type":"object","required":["target_ids"],"additionalProperties":false,
+                        "properties":{"target_ids":{"title":"选择两名不同玩家（可选自己）","type":"array",
+                        "minItems":2,"maxItems":2,"uniqueItems":true,"items":{"type":"string","oneOf":choices}}}
+                    }));
+                }
+                offers.empty("cupid_random", "随机牵线");
+            }
+            Stage::Night if role.is_wolf() => {
                 let mut targets: Vec<_> = self.living().collect();
                 // 按座次优先列出非队友；允许主动选择狼人，也允许配置中的空刀。
-                targets.sort_by_key(|id| self.roles[*id] == Role::Werewolf);
+                targets.sort_by_key(|id| *id == actor || self.roles[*id].in_pack());
                 offers.target(
                     "wolf_kill",
                     "提交狼刀",
@@ -313,10 +580,40 @@ impl Board {
                     targets,
                     self.config.allow_wolf_empty_kill.then_some("空刀"),
                 );
-                if self.wolf_chat_count(actor) < MAX_WOLF_CHAT {
+                if role.in_pack() && self.wolf_chat_count(actor) < MAX_WOLF_CHAT {
                     offers.text("private_chat", "狼队密聊", "team");
                 }
             }
+            Stage::Night if role == Role::Dreamer => {
+                let mut targets: Vec<_> = self.living().filter(|id| *id != actor).collect();
+                targets.sort_by_key(|id| Some(*id) == self.last_dream.as_deref());
+                offers.target(
+                    "dream",
+                    "摄梦",
+                    "梦游者（连续两夜选同一人将令其出局）",
+                    &self.seats,
+                    targets,
+                    None,
+                );
+            }
+            Stage::Night if role == Role::Guard => offers.target(
+                "guard",
+                "守护玩家",
+                "守护目标（不可连守）",
+                &self.seats,
+                self.living()
+                    .filter(|id| Some(*id) != self.last_guarded.as_deref())
+                    .collect(),
+                Some("空守"),
+            ),
+            Stage::Shoot => offers.target(
+                "shoot",
+                "决定是否开枪",
+                "开枪目标",
+                &self.seats,
+                self.living().collect(),
+                Some("放弃开枪"),
+            ),
             Stage::Night => offers.target(
                 "seer_check",
                 "查验玩家",
@@ -354,7 +651,94 @@ impl Board {
                 }
                 offers.empty("witch_pass", "跳过用药");
             }
-            Stage::DaySpeech | Stage::DayPkSpeech => offers.text("speak", "发表发言", "turn"),
+            Stage::SheriffSignup => {
+                offers.empty("run_sheriff", "上警竞选");
+                offers.empty("skip_sheriff", "留在警下");
+            }
+            Stage::SheriffWithdraw => {
+                offers.empty("stay_sheriff", "继续竞选");
+                offers.empty("withdraw_sheriff", "退水");
+            }
+            Stage::SheriffVote => offers.target(
+                "sheriff_vote",
+                "投警长票",
+                "警长候选人",
+                &self.seats,
+                self.day.candidates.iter().map(String::as_str).collect(),
+                Some("弃票"),
+            ),
+            Stage::SheriffOrder => {
+                offers.empty("clockwise", "顺序发言（从下一号起）");
+                offers.empty("counterclockwise", "逆序发言（从上一号起）");
+            }
+            Stage::BadgeTransfer => offers.target(
+                "transfer_badge",
+                "处理警徽",
+                "接任警长",
+                &self.seats,
+                self.living()
+                    .filter(|id| Some(*id) != self.revealed_idiot.as_deref())
+                    .collect(),
+                Some("撕毁警徽"),
+            ),
+            Stage::LastWords => {
+                offers.text("last_words", "发表遗言", "turn");
+                offers.empty("skip_last_words", "跳过遗言");
+            }
+            Stage::DaySpeech | Stage::DayPkSpeech | Stage::SheriffSpeech => {
+                offers.text(
+                    "speak",
+                    if self.stage == Stage::SheriffSpeech {
+                        "竞选发言"
+                    } else {
+                        "发表发言"
+                    },
+                    "turn",
+                );
+                offers.empty("pass_speech", "过麦");
+                if role == Role::Knight
+                    && self.stage == Stage::DaySpeech
+                    && self.revealed_knight.is_none()
+                {
+                    offers.target(
+                        "knight_duel",
+                        "亮牌决斗",
+                        "选中非狼则自己出局",
+                        &self.seats,
+                        self.living().filter(|id| *id != actor).collect(),
+                        None,
+                    );
+                }
+                if self.can_explode(role) {
+                    if role == Role::WhiteWolfKing {
+                        offers.target(
+                            "white_wolf_take",
+                            "自爆带人",
+                            "自爆并带走一名玩家",
+                            &self.seats,
+                            self.living().filter(|id| *id != actor).collect(),
+                            None,
+                        );
+                    }
+                    // 不通过按钮文案泄露隐狼是否仍在场。
+                    let last_wolf = !self.config.hidden_wolf
+                        && !self
+                            .living()
+                            .any(|id| id != actor && self.roles[id].is_wolf());
+                    offers.empty(
+                        "wolf_explode",
+                        if self.team(actor) == "lovers" {
+                            "自爆将带走伴侣，第三方落败"
+                        } else if self.partner(actor).is_some() {
+                            "自爆并带走伴侣"
+                        } else if last_wolf {
+                            "最后一狼，自爆将落败"
+                        } else {
+                            "自爆出局，结束白天"
+                        },
+                    );
+                }
+            }
             Stage::DayVote | Stage::DayPkVote => {
                 let mut targets: Vec<_> = self
                     .living()
@@ -375,7 +759,7 @@ impl Board {
     }
 
     /// 保密抽屉只使用已经裁剪过的角色数据。
-    fn secret_entries(&self, role: Role, private: &Value) -> Vec<SecretEntry> {
+    fn secret_entries(&self, actor: &str, role: Role, private: &Value) -> Vec<SecretEntry> {
         let mut entries = alloc::vec![role_entry("身份", role_name(role), role)];
         let name = |id: &str| -> &str {
             self.seats
@@ -383,18 +767,92 @@ impl Board {
                 .find(|seat| seat.actor_id == id)
                 .map_or("", |seat| &seat.display_name)
         };
+        if let Some(bond) = private.get("bond") {
+            let people = bond["lovers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|id| *id != actor)
+                .map(|id| format!("{}号 · {}", self.seat_no(id), name(id)))
+                .collect::<Vec<_>>();
+            entries.push(entry(
+                if people.len() == 1 {
+                    "你的伴侣"
+                } else {
+                    "你牵线的情侣"
+                },
+                &people.join("、"),
+            ));
+            entries.push(entry("胜利阵营", team_name(self.team(actor))));
+            if let Some(id) = bond["cupid_id"].as_str() {
+                entries.push(entry(
+                    "丘比特",
+                    &format!("{}号 · {}", self.seat_no(id), name(id)),
+                ));
+                entries.push(entry(
+                    "第三方目标",
+                    if self.pair_alive() {
+                        "情侣都要存活，消灭第三方以外的玩家。丘比特若未自连，可出局同胜。"
+                    } else {
+                        "情侣已出局，第三方无法获胜。"
+                    },
+                ));
+            } else {
+                entries.push(entry(
+                    "同阵营情侣",
+                    "情侣一人出局，另一人殉情。各人按原阵营结算。",
+                ));
+            }
+        }
+        if let Some(stay) = private.get("own_declaration").and_then(Value::as_bool) {
+            entries.push(entry(
+                "已提交，等待收齐",
+                match (self.stage, stay) {
+                    (Stage::SheriffSignup, true) => "上警",
+                    (Stage::SheriffSignup, false) => "留在警下",
+                    (_, true) => "继续竞选",
+                    (_, false) => "退水",
+                },
+            ));
+        }
         if let Some(vote) = private.get("own_ballot") {
-            entries.push(entry("本席已投，等待收齐", vote.as_str().map_or("弃票", name)));
+            entries.push(entry(
+                "本席已投，等待收齐",
+                vote.as_str().map_or("弃票", name),
+            ));
         }
         match role {
-            Role::Werewolf => {
+            Role::Werewolf | Role::WolfKing | Role::WhiteWolfKing => {
+                if role == Role::WhiteWolfKing {
+                    entries.push(entry(
+                        "白狼王",
+                        if self.config.wolf_explode {
+                            "自己的竞选、白天或 PK 发言时可自爆带走一人。目标不能开枪。"
+                        } else {
+                            "本局禁自爆，无法带人。"
+                        },
+                    ));
+                }
+                if role == Role::WolfKing {
+                    entries.push(entry(
+                        "狼王",
+                        "被刀、枪击或放逐可开枪，中毒、自爆或殉情不能开枪。",
+                    ));
+                }
                 for id in private["wolf_teammates"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
                 {
-                    entries.push(entry("狼队友", name(id)));
+                    entries.push(entry("同为狼牌", name(id)));
+                }
+                for (id, target) in private["wolf_intents"].as_object().into_iter().flatten() {
+                    entries.push(entry(
+                        &format!("{} 的狼刀", name(id)),
+                        target.as_str().map_or("空刀", name),
+                    ));
                 }
                 for chat in private["dialogue_history"].as_array().into_iter().flatten() {
                     if let (Some(id), Some(content)) =
@@ -404,12 +862,57 @@ impl Board {
                     }
                 }
             }
+            Role::HiddenWolf => {
+                entries.push(entry(
+                    "隐狼",
+                    "验为非狼，与其他狼牌互不认人，不能密聊或自爆。",
+                ));
+                if let Some(ready) = private["has_knife"].as_bool() {
+                    entries.push(entry(
+                        "狼刀",
+                        if ready {
+                            "已接刀，每夜独自行动"
+                        } else {
+                            "其他狼牌全部出局后接刀"
+                        },
+                    ));
+                }
+                if let Some(target) = private.get("own_knife") {
+                    entries.push(entry("已提交狼刀", target.as_str().map_or("空刀", name)));
+                }
+            }
+            Role::Knight => entries.push(entry(
+                "骑士",
+                if self.revealed_knight.is_some() {
+                    "本局已使用决斗。"
+                } else {
+                    "限一次，在常规白天发言时决斗。命中狼牌令其出局并入夜，否则自己出局。"
+                },
+            )),
+            Role::Dreamer => {
+                entries.push(entry(
+                    "摄梦人",
+                    "每夜必选另一人，免疫刀毒。连梦同一人或你当夜出局，梦游者出局。",
+                ));
+                if let Some(id) = private["last_dream"].as_str() {
+                    entries.push(entry(
+                        "上次摄梦",
+                        &format!("{}号 · {}", self.seat_no(id), name(id)),
+                    ));
+                }
+                if let Some(id) = private["dream_target"].as_str() {
+                    entries.push(entry("今晚已摄梦", name(id)));
+                }
+            }
             Role::Seer => {
+                if self.config.hidden_wolf {
+                    entries.push(entry("查验提示", "隐狼显示为非狼。"));
+                }
                 for (id, check) in private["seer_checks"].as_object().into_iter().flatten() {
                     let camp = if check["is_wolf"] == true {
                         "狼人"
                     } else {
-                        "好人"
+                        "非狼"
                     };
                     entries.push(entry(name(id), camp));
                 }
@@ -435,6 +938,35 @@ impl Board {
                     entries.push(entry("今晚刀口", knife.as_str().map_or("空刀", name)));
                 }
             }
+            Role::Guard => {
+                entries.push(entry(
+                    "守护",
+                    "可自守、空守，不可连守。同守同救抵消，不能防毒。",
+                ));
+                if let Some(id) = private["last_guarded"].as_str() {
+                    entries.push(entry("最近一次守护", name(id)));
+                }
+                if let Some(target) = private.get("guard_target") {
+                    entries.push(entry("今晚已提交", target.as_str().map_or("空守", name)));
+                }
+            }
+            Role::Cupid if self.lovers.is_none() => entries.push(entry(
+                "首夜牵线",
+                if self.config.cupid_mode == CupidMode::Mixed {
+                    "指定一人，系统随机配对一名异阵营玩家。你与情侣组成第三方。"
+                } else {
+                    "选择两人，可选自己。连出人狼恋时，你和情侣组成第三方，否则你属于好人。"
+                },
+            )),
+            Role::Cupid => {}
+            Role::Hunter => entries.push(entry(
+                "猎人",
+                "被刀、放逐或中枪可开枪。中毒、殉情不能开枪。",
+            )),
+            Role::Idiot => entries.push(entry(
+                "白痴",
+                "被放逐时翻牌留场，此后能发言，不能投票或被放逐。",
+            )),
             Role::Villager => {}
         }
         entries
@@ -518,6 +1050,15 @@ fn role_name(role: Role) -> &'static str {
         Role::Villager => "村民",
         Role::Seer => "预言家",
         Role::Witch => "女巫",
+        Role::Hunter => "猎人",
+        Role::Guard => "守卫",
+        Role::Idiot => "白痴",
+        Role::WolfKing => "狼王",
+        Role::WhiteWolfKing => "白狼王",
+        Role::HiddenWolf => "隐狼",
+        Role::Knight => "骑士",
+        Role::Dreamer => "摄梦人",
+        Role::Cupid => "丘比特",
     }
 }
 
@@ -533,5 +1074,13 @@ fn role_entry(label: &str, content: &str, role: Role) -> SecretEntry {
     SecretEntry {
         asset_id: Some(format!("role-{}", role.id())),
         ..entry(label, content)
+    }
+}
+
+fn team_name(team: &str) -> &'static str {
+    match team {
+        "lovers" => "第三方",
+        "werewolf" => "狼人阵营",
+        _ => "好人阵营",
     }
 }

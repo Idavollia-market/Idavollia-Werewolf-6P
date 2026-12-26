@@ -31,7 +31,11 @@ impl PluginRng for Fixed {
     }
 }
 
-fn request(config: Value) -> InitGameInput {
+fn request(mut config: Value) -> InitGameInput {
+    // 旧版回归用例复用经典流程，新机制在独立用例中显式开启。
+    let rules = config.as_object_mut().unwrap();
+    rules.entry("sheriff").or_insert(json!(false));
+    rules.entry("last_words").or_insert(json!("off"));
     InitGameInput {
         room_id: "测试房间".into(),
         config,
@@ -50,6 +54,49 @@ fn request(config: Value) -> InitGameInput {
     }
 }
 
+fn roster(count: usize, config: Value) -> InitGameInput {
+    let mut input = request(config);
+    input.players.truncate(count);
+    for seat_no in 7..=count {
+        input.players.push(RoomPlayer {
+            id: format!("p{seat_no}"),
+            seat_no: seat_no as u32,
+            display_name: format!("席位 {seat_no}"),
+            player_type: PlayerType::Ai,
+        });
+    }
+    input
+}
+
+fn scene(view: &ProjectedView) -> (&[TableSeat], &[TableZone], &[TableAction]) {
+    let Some(UiDirective::Layout {
+        root: LayoutNode::Row { children, .. },
+    }) = view.ui_directives.first()
+    else {
+        panic!("缺少双栏布局")
+    };
+    let [
+        LayoutNode::Item {
+            content:
+                StageComponent::TableScene {
+                    seats,
+                    zones,
+                    actions,
+                },
+            ..
+        },
+        LayoutNode::Item {
+            content: StageComponent::NamedSandboxPanel { panel_id },
+            ..
+        },
+    ] = children.as_slice()
+    else {
+        panic!("缺少牌桌或纪事")
+    };
+    assert_eq!(panel_id, "journal");
+    (seats, zones, actions)
+}
+
 fn action(kind: &str, payload: Value) -> GameAction {
     GameAction {
         action_type: kind.into(),
@@ -62,6 +109,24 @@ fn action(kind: &str, payload: Value) -> GameAction {
 struct Game(PluginState);
 
 impl Game {
+    fn expanded(count: usize, config: Value) -> Self {
+        // 16 以内所有人数取模均命中当前位置。
+        Self(
+            WerewolfGame
+                .init_game(roster(count, config), &mut Fixed(720719))
+                .unwrap()
+                .state,
+        )
+    }
+
+    fn vote_all(&mut self, target: Option<&str>) {
+        let board = self.board();
+        assert!(matches!(board.stage, Stage::DayVote | Stage::DayPkVote));
+        for id in board.living().filter(|id| board.must_act(id)) {
+            self.target(id, "vote", target);
+        }
+    }
+
     fn new(config: Value) -> Self {
         // 59 对 2 到 6 取余均命中洗牌位置，固定身份顺序便于写出完整对局。
         Self(
@@ -91,7 +156,7 @@ impl Game {
         match self.check(actor, action.clone()) {
             ValidationResult::Invalid { code, hint, .. } => {
                 assert_eq!(code, reason);
-                assert!(hint.unwrap().chars().any(|c| !c.is_ascii()));
+                assert!(!hint.unwrap().is_ascii());
             }
             ValidationResult::Valid => panic!("非法动作通过了校验：{reason}"),
         }
@@ -260,19 +325,10 @@ fn seed_and_seat_order_produce_identical_opening() {
 
 #[test]
 fn player_count_controls_villagers_and_rejects_out_of_range_rosters() {
-    for count in 5..=9 {
-        let mut input = request(json!({}));
-        input.players.truncate(count);
-        for seat_no in 7..=count {
-            input.players.push(RoomPlayer {
-                id: format!("p{seat_no}"),
-                seat_no: seat_no as u32,
-                display_name: format!("席位 {seat_no}"),
-                player_type: PlayerType::Ai,
-            });
-        }
+    for count in 5..=17 {
+        let input = roster(count, json!({}));
         let result = WerewolfGame.init_game(input, &mut Seeded(42));
-        if count == 5 || count == 9 {
+        if count == 5 || count == 17 {
             assert_eq!(result.unwrap_err().code, "invalid_players");
             continue;
         }
@@ -283,10 +339,21 @@ fn player_count_controls_villagers_and_rejects_out_of_range_rosters() {
         assert_eq!(opening.state.identities.len(), count);
         assert_eq!(opening.events.len(), count + 1);
         for (role, expected) in [
-            ("werewolf", 2),
+            ("werewolf", count / 3),
             ("seer", 1),
             ("witch", 1),
-            ("villager", count - 4),
+            ("hunter", usize::from(count >= 9)),
+            ("guard", usize::from(count >= 11)),
+            ("idiot", usize::from(count >= 14)),
+            (
+                "villager",
+                count
+                    - count / 3
+                    - 2
+                    - usize::from(count >= 9)
+                    - usize::from(count >= 11)
+                    - usize::from(count >= 14),
+            ),
         ] {
             assert_eq!(
                 board
@@ -298,6 +365,240 @@ fn player_count_controls_villagers_and_rejects_out_of_range_rosters() {
             );
         }
     }
+}
+
+#[test]
+fn presets_match_the_server_and_custom_limits_are_enforced() {
+    let schema: Value = serde_json::from_str(include_str!("../config_schema.json")).unwrap();
+    for preset in schema["x-presets"].as_array().unwrap() {
+        let min = preset["when"]["players"][0].as_u64().unwrap_or(6);
+        for count in min..=16 {
+            let game = Game::expanded(count as usize, preset["config"].clone());
+            let board = game.board();
+            let public = game.view("observer", ViewerAccess::Spectator).public_state;
+            assert!(public.get("revealed_roles").is_none());
+            assert!(public["rules"].get("extras").is_none());
+            for role in board.roles.values() {
+                assert!(!public.to_string().contains(&format!("\"{}\"", role.id())));
+            }
+            assert_eq!(
+                board.roles.values().filter(|r| r.is_wolf()).count(),
+                count as usize / 3
+            );
+            assert!(board.victory().is_none());
+            assert_eq!(
+                board
+                    .roles
+                    .values()
+                    .filter(|r| r.id() == "wolf_king")
+                    .count(),
+                usize::from(preset["config"]["wolf_king"] == true)
+            );
+        }
+    }
+    for (count, config) in [
+        (6, json!({"custom_roles":true})),
+        (8, json!({"wolf_king":true})),
+        (9, json!({"custom_roles":true,"extras":["hunter","guard"]})),
+        (
+            12,
+            json!({"custom_roles":true,"extras":["hunter","guard","idiot"]}),
+        ),
+        (13, json!({"custom_roles":true,"extras":["guard","guard"]})),
+        (15, json!({"custom_roles":true,"extras":["seer"]})),
+        (16, json!({"extras":["guard"]})),
+    ] {
+        let err = WerewolfGame
+            .init_game(roster(count, config), &mut Seeded(42))
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_config");
+    }
+    let custom = |extras| {
+        Game::expanded(10, json!({"custom_roles":true,"extras":extras}))
+            .board()
+            .roles
+    };
+    assert_eq!(custom(["guard", "hunter"]), custom(["hunter", "guard"]));
+}
+
+#[test]
+fn guard_actions_are_private_and_do_not_stack_with_antidote_or_block_poison() {
+    let mut game = Game::expanded(7, json!({"custom_roles":true,"extras":["guard"]}));
+    let before = game.view("c", ViewerAccess::Spectator);
+    let events = game.target("p7", "guard", Some("c"));
+    assert_eq!(
+        events[0].visibility,
+        VisibilityScope::Players {
+            targets: vec!["p7".into()]
+        }
+    );
+    assert_eq!(before, game.view("c", ViewerAccess::Spectator));
+    assert_eq!(
+        game.view("p7", ViewerAccess::Player).private_state["guard_target"],
+        "c"
+    );
+    game.reject("p7", "guard", json!({"target_id":"a"}), "not_actionable");
+    game.night(Some("c"), Some("c"));
+    let mut saved = Game(game.0.clone());
+    saved.witch("witch_save");
+    assert_eq!(saved.board().dawn_deaths, ["c"]);
+    let mut poisoned = Game(game.0.clone());
+    poisoned.target("f", "witch_poison", Some("c"));
+    assert_eq!(poisoned.board().dawn_deaths, ["c"]);
+    game.witch("witch_pass");
+    assert!(game.board().dawn_deaths.is_empty());
+    game.finish_speeches();
+    game.vote_all(None);
+    let guard = game.view("p7", ViewerAccess::Player);
+    assert_eq!(guard.private_state["last_guarded"], "c");
+    assert!(
+        guard.allowed_actions[0].payload_schema["properties"]["target_id"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["const"] != "c")
+    );
+    game.reject("p7", "guard", json!({"target_id":"c"}), "repeat_guard");
+    game.target("p7", "guard", None);
+    game.night(None, None);
+    game.witch("witch_pass");
+    game.finish_speeches();
+    game.vote_all(None);
+    game.target("p7", "guard", Some("c"));
+}
+
+#[test]
+fn wolf_king_counts_as_wolf_and_majority_wins_before_chain_shots() {
+    let mut game = Game::expanded(9, json!({"wolf_king":true}));
+    assert_eq!(game.0.identities["a"].team_id.as_deref(), Some("werewolf"));
+    assert_eq!(
+        game.view("b", ViewerAccess::Player).private_state["wolf_teammates"],
+        json!(["a", "p7"])
+    );
+    let events = game.target("a", "wolf_kill", Some("p8"));
+    assert_eq!(
+        events[0].visibility,
+        VisibilityScope::Players {
+            targets: vec!["a".into(), "b".into(), "p7".into()]
+        }
+    );
+    game.target("p7", "wolf_kill", Some("p8"));
+    game.target("b", "wolf_kill", Some("p9"));
+    game.target("e", "seer_check", Some("a"));
+    assert!(game.board().seer_checks["a"].is_wolf);
+    assert_eq!(game.board().night.knife.as_deref(), Some("p8"));
+    let mut poison = Game(game.0.clone());
+    poison.target("f", "witch_poison", Some("p8"));
+    assert_eq!(poison.board().stage, Stage::DaySpeech);
+    game.witch("witch_pass");
+    assert_eq!(game.board().stage, Stage::Shoot);
+    assert_eq!(game.0.phase.active_speaker_id.as_deref(), Some("p8"));
+    assert!(
+        game.view("p8", ViewerAccess::Spectator)
+            .allowed_actions
+            .is_empty()
+    );
+    assert_eq!(
+        scene(&game.view("p8", ViewerAccess::Player)).2[0].action_type,
+        "shoot"
+    );
+    game.reject("b", "shoot", json!({"target_id":"a"}), "not_actionable");
+    game.reject("p8", "shoot", json!({"target_id":"p8"}), "invalid_target");
+    game.target("p8", "shoot", Some("a"));
+    assert_eq!(game.0.phase.active_speaker_id.as_deref(), Some("a"));
+    game.target("a", "shoot", Some("e"));
+    assert_eq!(game.board().stage, Stage::DaySpeech);
+    assert_eq!(
+        game.board().day.speaker_order,
+        ["p9", "b", "c", "d", "f", "p7"]
+    );
+    let view = game.view("a", ViewerAccess::Spectator);
+    assert_eq!(
+        view.public_state["journal"][0]["shots"],
+        json!([[8, 1], [1, 5]])
+    );
+    assert!(view.public_state.get("revealed_roles").is_none());
+}
+
+#[test]
+fn journal_separates_dawn_and_exile_shots_in_the_same_round() {
+    let mut game = Game::expanded(9, json!({"wolf_king":true}));
+    game.night(Some("p8"), Some("p8"));
+    game.target("p7", "wolf_kill", None);
+    game.witch("witch_pass");
+    game.target("p8", "shoot", Some("b"));
+    game.finish_speeches();
+    game.vote_all(Some("a"));
+    game.target("a", "shoot", Some("c"));
+    let view = game.view("observer", ViewerAccess::Spectator);
+    let record = &view.public_state["journal"][0];
+    assert_eq!(record["dawn_shots"], 1);
+    assert_eq!(record["shots"], json!([[8, 2], [1, 3]]));
+    assert_eq!(record["exiled"], 1);
+    assert_eq!(game.board().stage, Stage::Night);
+}
+
+#[test]
+fn last_wolf_king_can_shoot_before_terminal_reveal_and_exile_can_resume_night() {
+    let mut game = Game::expanded(9, json!({"wolf_king":true}));
+    game.night(None, None);
+    game.target("p7", "wolf_kill", None);
+    game.witch("witch_pass");
+    game.finish_speeches();
+    let mut skip = Game(game.0.clone());
+    skip.vote_all(Some("p8"));
+    skip.fallback("p8").unwrap();
+    assert_eq!(skip.board().stage, Stage::Night);
+    assert_eq!(skip.board().round, 2);
+    // 只剩狼王、猎人和一名村民。放逐最后的狼王后，宿主尚不能提前结束。
+    let mut board = game.board();
+    board
+        .alive
+        .retain(|id| matches!(id.as_str(), "a" | "c" | "p8"));
+    game.0.data = board.encode().unwrap();
+    assert!(game.board().victory().is_none());
+    game.vote_all(Some("a"));
+    assert!(game.board().victory().is_none());
+    game.target("a", "shoot", Some("p8"));
+    assert!(game.board().victory().is_none());
+    let events = game.target("p8", "shoot", None);
+    assert_eq!(events.last().unwrap().event_type, "roles_revealed");
+    assert_eq!(game.board().victory().unwrap().winning_teams, ["good"]);
+}
+
+#[test]
+fn revealed_idiot_keeps_speech_but_no_vote_and_pk_cannot_deadlock() {
+    let mut game = Game::expanded(7, json!({"custom_roles":true,"extras":["idiot"]}));
+    game.night(None, None);
+    game.witch("witch_pass");
+    game.finish_speeches();
+    let spectator = game.view("observer", ViewerAccess::Spectator);
+    game.target("a", "vote", Some("p7"));
+    assert_eq!(game.view("observer", ViewerAccess::Spectator), spectator);
+    game.vote_all(Some("p7"));
+    assert_eq!(game.board().revealed_idiot.as_deref(), Some("p7"));
+    assert!(game.board().alive.contains("p7"));
+    game.night(None, None);
+    game.witch("witch_pass");
+    assert!(game.board().day.speaker_order.contains(&"p7".to_string()));
+    game.finish_speeches();
+    game.reject("p7", "vote", json!({"target_id":"a"}), "not_actionable");
+    game.reject("a", "vote", json!({"target_id":"p7"}), "pk_target");
+    for id in IDS {
+        game.target(id, "vote", Some(id));
+    }
+    assert_eq!(game.board().stage, Stage::DayPkSpeech);
+    game.finish_speeches();
+    assert!(IDS.iter().all(|id| game.board().must_act(id)));
+    game.vote_all(Some("b"));
+    let view = game.view("observer", ViewerAccess::Spectator);
+    assert_eq!(view.public_state["journal"][0]["revealed"], 7);
+    assert_eq!(
+        view.public_state["journal"][1]["votes"][1],
+        json!([2, 2, 2, 2, 2, 2, null])
+    );
+    assert_eq!(view.public_state["journal"][1]["exiled"], 2);
+    assert!(view.public_state.get("pk_candidates").is_none());
 }
 
 #[test]
@@ -528,18 +829,7 @@ fn tie_limits_speeches_and_pk_voters_then_exiles_unique_leader() {
     ]);
     assert_eq!(game.board().stage, Stage::DayPkSpeech);
     let spectator = game.view("observer", ViewerAccess::Spectator);
-    let [
-        UiDirective::Layout {
-            root:
-                LayoutNode::Item {
-                    content: StageComponent::TableScene { seats, .. },
-                    ..
-                },
-        },
-    ] = spectator.ui_directives.as_slice()
-    else {
-        panic!("普通观战者应只收到圆桌布局指令");
-    };
+    let (seats, _, _) = scene(&spectator);
     assert_eq!(
         seats
             .iter()
@@ -714,19 +1004,9 @@ fn dawn_checks_victory_and_roles_only_become_public_at_terminal_state() {
         view.public_state["victory"]["reason"],
         "villagers_eliminated"
     );
-    let [
-        UiDirective::Layout {
-            root:
-                LayoutNode::Item {
-                    content: StageComponent::TableScene { seats, zones, .. },
-                    ..
-                },
-        },
-    ] = view.ui_directives.as_slice()
-    else {
-        panic!("普通观战者应只收到圆桌布局指令");
-    };
-    assert!(zones.is_empty());
+    let (seats, zones, actions) = scene(&view);
+    assert!(actions.is_empty());
+    assert_eq!(zones[0].cards[0].asset_id, "phase-day");
     let summary = view.public_state["summary"].as_str().unwrap();
     assert!(summary.contains("狼人阵营获胜"));
     assert!(summary.contains("黎明"));
@@ -807,20 +1087,10 @@ fn views_and_private_events_respect_role_and_access() {
     let spectator = game.view("a", ViewerAccess::Spectator);
     assert_eq!(spectator.private_state, json!({}));
     assert!(spectator.allowed_actions.is_empty());
-    let [
-        public_table @ UiDirective::Layout {
-            root:
-                LayoutNode::Item {
-                    content: StageComponent::TableScene { seats, zones, .. },
-                    ..
-                },
-        },
-    ] = spectator.ui_directives.as_slice()
-    else {
-        panic!("普通观战者应只收到圆桌布局指令");
-    };
+    let (seats, zones, actions) = scene(&spectator);
     assert_eq!(spectator.public_state["summary"], "6 人存活");
-    assert!(zones.is_empty());
+    assert_eq!(zones[0].cards[0].asset_id, "phase-night");
+    assert!(actions.is_empty());
     assert_eq!(seats.len(), IDS.len());
     assert!(seats.iter().all(|seat| seat.status == "存活"
         && seat.shown.is_empty()
@@ -832,7 +1102,9 @@ fn views_and_private_events_respect_role_and_access() {
     for id in IDS {
         let view = game.view(id, ViewerAccess::Player);
         assert_eq!(view.public_state, spectator.public_state);
-        assert_eq!(view.ui_directives.first(), Some(public_table));
+        let (player_seats, player_zones, _) = scene(&view);
+        assert_eq!(player_seats, seats);
+        assert_eq!(player_zones, zones);
         assert!(view.active_speaker_id.is_none());
         let card_ids: Vec<_> = view
             .ui_directives
@@ -891,17 +1163,8 @@ fn views_and_private_events_respect_role_and_access() {
         assert_eq!(view.public_state, spectator.public_state);
         assert_eq!(view.private_state["roles"]["f"], "witch");
         assert!(view.allowed_actions.is_empty());
-        let Some(UiDirective::Layout {
-            root:
-                LayoutNode::Item {
-                    content: StageComponent::TableScene { seats, zones, .. },
-                    ..
-                },
-        }) = view.ui_directives.first()
-        else {
-            panic!("授权视角应收到圆桌布局指令");
-        };
-        assert!(zones.is_empty());
+        let (seats, _, actions) = scene(&view);
+        assert!(actions.is_empty());
         assert!(seats.iter().all(|seat| seat.shown.is_empty()));
         assert!(view.ui_directives.iter().any(|directive| matches!(directive, UiDirective::SecretDrawer { entries, press_to_reveal: false }
             if entries.len() == 6 && entries.iter().any(|entry| entry.asset_id.as_deref() == Some("role-witch")))));
@@ -1025,15 +1288,14 @@ fn schema_1_3_layout_and_target_schemas_cover_all_phases_and_roles() {
         let dumped = serde_json::to_string(view).unwrap();
         assert!(!dumped.contains("\"target_selector\""));
         assert!(!dumped.contains("\"center_note\""));
-        assert!(matches!(
-            view.ui_directives.first(),
-            Some(UiDirective::Layout {
-                root: LayoutNode::Item {
-                    content: StageComponent::TableScene { .. },
-                    ..
-                }
-            })
-        ));
+        let (_, _, actions) = scene(view);
+        assert_eq!(
+            actions.len(),
+            view.allowed_actions
+                .iter()
+                .filter(|a| a.payload_schema["properties"].get("target_id").is_some())
+                .count()
+        );
         assert_eq!(
             view.ui_directives
                 .iter()
@@ -1053,9 +1315,15 @@ fn schema_1_3_layout_and_target_schemas_cover_all_phases_and_roles() {
         .find(|a| a.action_type == "wolf_kill")
         .unwrap();
     let wk_target = &wolf_kill.payload_schema["properties"]["target_id"];
-    assert!(wk_target.get("type").is_none(), "允许 null 时不能叠加 type: string");
+    assert!(
+        wk_target.get("type").is_none(),
+        "允许 null 时不能叠加 type: string"
+    );
     let wk_opts = wk_target["oneOf"].as_array().unwrap();
-    assert_eq!(wk_opts.last().unwrap(), &json!({"const": null, "title": "空刀"}));
+    assert_eq!(
+        wk_opts.last().unwrap(),
+        &json!({"const": null, "title": "空刀"})
+    );
     assert_eq!(wk_opts[0], json!({"const": "c", "title": "席位 3"}));
 
     let empty_disabled = Game::new(json!({"allow_wolf_empty_kill": false}));
@@ -1068,7 +1336,13 @@ fn schema_1_3_layout_and_target_schemas_cover_all_phases_and_roles() {
         .unwrap();
     let wk2_target = &wk2.payload_schema["properties"]["target_id"];
     assert_eq!(wk2_target["type"], json!("string"));
-    assert!(wk2_target["oneOf"].as_array().unwrap().iter().all(|o| !o["const"].is_null()));
+    assert!(
+        wk2_target["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|o| !o["const"].is_null())
+    );
 
     let seer_view = empty_allowed.view("e", ViewerAccess::Player);
     assert_schema_1_3(&seer_view);
@@ -1102,7 +1376,10 @@ fn schema_1_3_layout_and_target_schemas_cover_all_phases_and_roles() {
         let target = &act.payload_schema["properties"]["target_id"];
         assert_eq!(target["type"], json!("string"));
         let opts = target["oneOf"].as_array().unwrap();
-        assert_eq!(opts.last().unwrap(), &json!({"const": "f", "title": "席位 6"}));
+        assert_eq!(
+            opts.last().unwrap(),
+            &json!({"const": "f", "title": "席位 6"})
+        );
     }
 
     // 3. 白天发言 -> 白天投票 -> 平票 PK 发言 -> PK 投票（验证弃票 null 与候选收窄）。
@@ -1114,7 +1391,10 @@ fn schema_1_3_layout_and_target_schemas_cover_all_phases_and_roles() {
     let vote_target = &day_vote.allowed_actions[0].payload_schema["properties"]["target_id"];
     assert!(vote_target.get("type").is_none());
     let vote_opts = vote_target["oneOf"].as_array().unwrap();
-    assert_eq!(vote_opts.last().unwrap(), &json!({"const": null, "title": "弃票"}));
+    assert_eq!(
+        vote_opts.last().unwrap(),
+        &json!({"const": null, "title": "弃票"})
+    );
     assert_eq!(vote_opts.len(), 7);
 
     game.votes(&[
@@ -1148,15 +1428,28 @@ fn eliminated_wolf_reconnect_cannot_read_or_send_the_next_night() {
     game.target("a", "vote", None);
     let own = game.view("a", ViewerAccess::Player);
     assert_eq!(own.private_state.get("own_ballot"), Some(&Value::Null));
-    assert!(game.view("b", ViewerAccess::Player).private_state.get("own_ballot").is_none());
+    assert!(
+        game.view("b", ViewerAccess::Player)
+            .private_state
+            .get("own_ballot")
+            .is_none()
+    );
     for id in ["b", "c", "d", "e", "f"] {
         game.target(id, "vote", Some("a"));
     }
     assert_eq!(game.board().stage, Stage::Night);
-    let chat = game.apply("b", action("private_chat", json!({"content":"第二夜的密谈"})));
+    let chat = game.apply(
+        "b",
+        action("private_chat", json!({"content":"第二夜的密谈"})),
+    );
     let kills = game.target("b", "wolf_kill", Some("c"));
     for ev in [&chat.events[0], &kills[0]] {
-        assert_eq!(ev.visibility, VisibilityScope::Players { targets: vec!["b".into()] });
+        assert_eq!(
+            ev.visibility,
+            VisibilityScope::Players {
+                targets: vec!["b".into()]
+            }
+        );
     }
     let dead = game.view("a", ViewerAccess::Player);
     assert!(dead.allowed_actions.is_empty());
@@ -1164,8 +1457,16 @@ fn eliminated_wolf_reconnect_cannot_read_or_send_the_next_night() {
         assert!(dead.private_state.get(key).is_none());
     }
     assert!(!json!(dead).to_string().contains("第二夜的密谈"));
-    assert_eq!(game.view("b", ViewerAccess::Player).private_state["wolf_intents"]["b"], "c");
-    game.reject("a", "private_chat", json!({"content":"不能再发言"}), "not_actionable");
+    assert_eq!(
+        game.view("b", ViewerAccess::Player).private_state["wolf_intents"]["b"],
+        "c"
+    );
+    game.reject(
+        "a",
+        "private_chat",
+        json!({"content":"不能再发言"}),
+        "not_actionable",
+    );
     game.reject("a", "wolf_kill", json!({"target_id":"c"}), "not_actionable");
 }
 
@@ -1185,20 +1486,29 @@ fn fallback_breaks_peaceful_cycles_without_disabling_voluntary_empty_kills() {
     game.fallback("b").unwrap();
     assert_eq!(game.board().night.kills["b"].as_deref(), Some("c"));
 
-    for count in 6..=8 {
+    for count in 6..=16 {
         for mode in ["slaughter_side", "eliminate_all"] {
-            let mut input = request(json!({"victory_mode":mode}));
-            for n in 7..=count {
-                input.players.push(RoomPlayer {
-                    id: format!("p{n}"), seat_no: n, display_name: format!("席位 {n}"),
-                    player_type: PlayerType::Ai,
-                });
-            }
-            let mut game = Game(WerewolfGame.init_game(input, &mut Seeded(42)).unwrap().state);
-            for _ in 0..256 {
+            let input = roster(
+                count,
+                json!({"victory_mode":mode,"wolf_king":count>=9,"last_words":"all","sheriff":true}),
+            );
+            let mut game = Game(
+                WerewolfGame
+                    .init_game(input, &mut Seeded(42))
+                    .unwrap()
+                    .state,
+            );
+            for _ in 0..768 {
                 let board = game.board();
-                if board.stage == Stage::Finished { break; }
-                let actor = board.living().find(|id| board.must_act(id)).unwrap();
+                if board.stage == Stage::Finished {
+                    break;
+                }
+                let actor = board
+                    .seats
+                    .iter()
+                    .map(|s| s.actor_id.as_str())
+                    .find(|id| board.must_act(id))
+                    .unwrap();
                 game.fallback(actor).unwrap();
             }
             assert!(game.board().victory().is_some());
@@ -1206,3 +1516,12 @@ fn fallback_breaks_peaceful_cycles_without_disabling_voluntary_empty_kills() {
         }
     }
 }
+
+#[path = "council_tests.rs"]
+mod council_tests;
+
+#[path = "cupid_tests.rs"]
+mod cupid_tests;
+
+#[path = "special_tests.rs"]
+mod special_tests;
