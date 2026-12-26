@@ -3,3 +3,10 @@
 {% if public_state.revealed_idiot is defined %}已翻牌白痴：{{ public_state.revealed_idiot }}。{% endif %}
 当前存活（固定座号）：{% for p in players if p.actor_id in public_state.alive_ids %}{{ p.seat_no }}号{% if not loop.last %}、{% endif %}{% endfor %}。
 {% if public_state.last_dawn is defined %}第{{ public_state.last_dawn.round_num }}轮黎明：{% if public_state.last_dawn.peaceful %}平安夜{% else %}{% for p in players if p.actor_id in public_state.last_dawn.deaths %}{{ p.seat_no }}号{% if not loop.last %}、{% endif %}{% endfor %}出局{% endif %}。{% endif %}
+
+{% if public_state.discussion is defined %}{% set d = public_state.discussion %}议事环节 {{ d.origin }}。{% if d.round %}第 {{ d.round }} 轮举手辩论。{% endif %}{% if d.remaining is defined %}全桌额外发言剩 {{ d.remaining }}/{{ d.total }}。{% endif %}
+{% if d.asker is defined %}你被 {{ d.asker }} 点名，请针对最新质询用 speak 直接回应或 pass_speech 过麦，不能反问或发动技能。
+{% elif d.origin == "raising" %}现在只提交个人举手决定。raise_hand 请求发言，decline_hand 本轮不发言，finish_discussion 今天不再举手但仍能回应。
+{% elif d.origin == "sheriff_summary" %}现在由你归票。给出明确对象和证据，或只总结分歧、直接过麦。{% endif %}
+{% if private_state.discussion is defined %}你还可质询 {{ private_state.discussion.questions }} 次，回应 {{ private_state.discussion.replies }} 次。{% if private_state.discussion.hands_left is defined %}举手机会剩 {{ private_state.discussion.hands_left }} 次。{% endif %}{% endif %}
+{% endif %}

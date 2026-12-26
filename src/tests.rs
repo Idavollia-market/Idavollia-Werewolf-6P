@@ -32,7 +32,7 @@ impl PluginRng for Fixed {
 }
 
 fn request(mut config: Value) -> InitGameInput {
-    // 旧版回归用例复用经典流程，新机制在独立用例中显式开启。
+    // 基础回归用例关闭竞选和遗言，相关机制在独立用例中显式开启。
     let rules = config.as_object_mut().unwrap();
     rules.entry("sheriff").or_insert(json!(false));
     rules.entry("last_words").or_insert(json!("off"));
@@ -207,7 +207,17 @@ impl Game {
     }
 
     fn finish_speeches(&mut self) {
-        while let Some(actor) = self.0.phase.active_speaker_id.clone() {
+        loop {
+            if self.board().stage == Stage::Raising {
+                let b = self.board();
+                for id in b.living().filter(|id| b.must_act(id)) {
+                    self.fallback(id).unwrap();
+                }
+                continue;
+            }
+            let Some(actor) = self.0.phase.active_speaker_id.clone() else {
+                break;
+            };
             let old_phase = self.0.phase.name.clone();
             let outcome = self.fallback(&actor).expect("发言席始终有过麦动作");
             if self.0.phase.name == old_phase {
@@ -1498,7 +1508,8 @@ fn fallback_breaks_peaceful_cycles_without_disabling_voluntary_empty_kills() {
                     .unwrap()
                     .state,
             );
-            for _ in 0..768 {
+            // 每天还需收齐最多 16 份举手决定。
+            for _ in 0..1536 {
                 let board = game.board();
                 if board.stage == Stage::Finished {
                     break;
@@ -1525,3 +1536,6 @@ mod cupid_tests;
 
 #[path = "special_tests.rs"]
 mod special_tests;
+
+#[path = "discussion_tests.rs"]
+mod discussion_tests;

@@ -4,6 +4,7 @@
 //!   1. 定义可持久化的板子配置、席位、身份与阶段数据。
 //!   2. 维护行动席位与胜负判定所使用的共享规则。
 
+use super::discussion::{Discussion, DiscussionMode};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     string::String,
@@ -105,6 +106,7 @@ pub(super) enum LastWords {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Config {
+    pub(super) discussion_mode: DiscussionMode,
     pub(super) cupid_mode: CupidMode,
     pub(super) sheriff: bool,
     pub(super) wolf_explode: bool,
@@ -124,6 +126,7 @@ pub(super) struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            discussion_mode: DiscussionMode::Standard,
             cupid_mode: CupidMode::Off,
             sheriff: true,
             wolf_explode: true,
@@ -146,6 +149,7 @@ impl Config {
     /// 仅公开结算开关。阵容另以中文数量表展示，避免把内部身份标识放进公共数据。
     pub(super) fn public_rules(&self) -> Value {
         serde_json::json!({
+            "discussion_mode": self.discussion_mode,
             "cupid_mode": self.cupid_mode,
             "sheriff": self.sheriff,
             "wolf_explode": self.wolf_explode,
@@ -248,6 +252,10 @@ pub(super) enum Stage {
     BadgeTransfer,
     LastWords,
     DaySpeech,
+    Raising,
+    Debate,
+    Reply,
+    SheriffSummary,
     DayVote,
     DayPkSpeech,
     DayPkVote,
@@ -270,6 +278,10 @@ impl Stage {
             Self::BadgeTransfer => "badge_transfer",
             Self::LastWords => "last_words",
             Self::DaySpeech => "day_speech",
+            Self::Raising => "raising",
+            Self::Debate => "debate",
+            Self::Reply => "reply",
+            Self::SheriffSummary => "sheriff_summary",
             Self::DayVote => "day_vote",
             Self::DayPkSpeech => "day_pk_speech",
             Self::DayPkVote => "day_pk_vote",
@@ -282,6 +294,9 @@ impl Stage {
     pub(super) fn floor(self) -> FloorMode {
         match self {
             Self::DaySpeech
+            | Self::Debate
+            | Self::Reply
+            | Self::SheriffSummary
             | Self::DayPkSpeech
             | Self::Shoot
             | Self::SheriffSpeech
@@ -327,15 +342,29 @@ pub(super) struct Tally {
     pub(super) sheriff_id: Option<String>,
 }
 
+/// 16 人深度局首轮 16 席及额外 40 次。竞选和多轮 PK 共用滚动窗口，
+/// 完整发言留在公开事件，避免超长白天的每次 WASM 调用都编解码全部历史。
+impl Day {
+    pub(super) fn record_speech(&mut self, speech: Speech) {
+        const MAX_SPEECHES: usize = 56;
+        if self.speeches.len() >= MAX_SPEECHES {
+            self.speeches.pop_front();
+        }
+        self.speeches.push_back(speech);
+    }
+}
+
 /// 最近一轮白天的发言、PK 与票型。
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub(super) struct Day {
+    #[serde(default)]
+    pub(super) discussion: Discussion,
     /// 上警和退水均为密封选择，仅在收齐后改动候选名单。
     pub(super) declarations: BTreeMap<String, bool>,
     pub(super) candidates: Vec<String>,
     pub(super) runoff: bool,
     pub(super) farewells: VecDeque<String>,
-    pub(super) speeches: Vec<Speech>,
+    pub(super) speeches: VecDeque<Speech>,
     pub(super) speaker_order: Vec<String>,
     pub(super) speaker_index: usize,
     pub(super) ballots: BTreeMap<String, Option<String>>,
@@ -386,6 +415,8 @@ pub(super) struct RoundLog {
     pub(super) peaceful_day: bool,
     pub(super) election: Option<ElectionLog>,
     pub(super) voting_sheriff: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) recommendation: Option<(u32, u32)>,
     pub(super) exploded: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) taken: Option<u32>,
@@ -521,9 +552,12 @@ impl Board {
     pub(super) fn active_speaker(&self) -> Option<&String> {
         match self.stage {
             Stage::Shoot => self.shooter.as_ref(),
-            Stage::BadgeTransfer | Stage::SheriffOrder => self.sheriff.as_ref(),
+            Stage::BadgeTransfer | Stage::SheriffOrder | Stage::SheriffSummary => {
+                self.sheriff.as_ref()
+            }
+            Stage::Reply => self.day.discussion.question.as_ref().map(|q| &q.target),
             Stage::LastWords => self.day.farewells.front(),
-            Stage::DaySpeech | Stage::DayPkSpeech | Stage::SheriffSpeech => {
+            Stage::DaySpeech | Stage::Debate | Stage::DayPkSpeech | Stage::SheriffSpeech => {
                 self.day.speaker_order.get(self.day.speaker_index)
             }
             _ => None,
@@ -552,6 +586,7 @@ impl Board {
                 _ => false,
             },
             Stage::NightWitch => role == Role::Witch,
+            Stage::Raising => self.day.discussion.waiting(actor),
             Stage::SheriffSignup => !self.day.declarations.contains_key(actor),
             Stage::SheriffWithdraw => {
                 self.day.candidates.iter().any(|id| id == actor)

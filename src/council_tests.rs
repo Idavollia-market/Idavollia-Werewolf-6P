@@ -2,13 +2,13 @@
 use super::*;
 
 impl Game {
-    fn choose(&mut self, actor: &str, kind: &str) -> ApplyActionOutput {
+    pub(super) fn choose(&mut self, actor: &str, kind: &str) -> ApplyActionOutput {
         let view = self.view(actor, ViewerAccess::Player);
         assert!(view.allowed_actions.iter().any(|a| a.action_type == kind));
         self.apply(actor, action(kind, json!({})))
     }
 
-    fn signup(&mut self, nominees: &[&str]) {
+    pub(super) fn signup(&mut self, nominees: &[&str]) {
         assert_eq!(self.board().stage, Stage::SheriffSignup);
         for id in self.board().living() {
             self.choose(
@@ -22,7 +22,7 @@ impl Game {
         }
     }
 
-    fn observer(&self) -> ProjectedView {
+    pub(super) fn observer(&self) -> ProjectedView {
         self.view("observer", ViewerAccess::Spectator)
     }
 }

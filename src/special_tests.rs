@@ -388,6 +388,8 @@ fn failed_duel_removes_later_partner_and_resumes_without_restarting_signup() {
     g.fallback("p10").unwrap();
     assert_eq!(g.0.phase.active_speaker_id.as_deref(), Some("p9"));
     g.fallback("p9").unwrap();
+    assert_eq!(g.board().stage, Stage::Raising);
+    g.finish_speeches();
     assert_eq!(g.board().stage, Stage::DayVote);
     g.vote_all(Some("b"));
     g.fallback("b").unwrap();

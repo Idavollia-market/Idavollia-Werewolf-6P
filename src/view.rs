@@ -80,6 +80,9 @@ impl Board {
         public.insert("summary".into(), json!(self.public_summary()));
         public.insert("lineup".into(), json!(self.lineup()));
         public.insert("rules".into(), self.config.public_rules());
+        if let Some(info) = self.public_discussion() {
+            public.insert("discussion".into(), info);
+        }
         if let Some(id) = &self.sheriff {
             public.insert("sheriff_id".into(), json!(id));
         }
@@ -116,7 +119,10 @@ impl Board {
         if !self.day.tallies.is_empty() {
             public.insert("vote_tallies".into(), json!(self.day.tallies));
         }
-        if matches!(self.stage, Stage::DayPkSpeech | Stage::DayPkVote) {
+        if matches!(
+            self.discussion_origin(),
+            Stage::DayPkSpeech | Stage::DayPkVote
+        ) {
             public.insert("pk_candidates".into(), json!(self.day.pk_candidates));
         }
         if let Some(exiled) = &self.day.exiled {
@@ -150,6 +156,9 @@ impl Board {
         let mut private = serde_json::Map::new();
         private.insert("role_id".into(), json!(role.id()));
         private.insert("team_id".into(), json!(self.team(&viewer.viewer_id)));
+        if let Some(info) = self.own_discussion(&viewer.viewer_id) {
+            private.insert("discussion".into(), info);
+        }
         if let Some(info) = self.bond_info(&viewer.viewer_id) {
             private.insert("bond".into(), info);
         }
@@ -298,6 +307,45 @@ impl Board {
                 let alive = self.alive.contains(actor);
                 let role = show_roles.then(|| self.roles[actor]);
                 let mut badges = Vec::new();
+                if self.stage.speech_turn() {
+                    let label = if self.active_speaker() == Some(actor) {
+                        Some(match self.stage {
+                            Stage::Reply => "等待回应",
+                            Stage::SheriffSummary => "警长总结",
+                            _ => "发言中",
+                        })
+                    } else if self
+                        .day
+                        .discussion
+                        .question
+                        .as_ref()
+                        .is_some_and(|q| q.asker == *actor)
+                    {
+                        Some("正在质询")
+                    } else if self.pending_speakers().contains(actor) {
+                        Some("待发言")
+                    } else {
+                        None
+                    };
+                    if let Some(label) = label {
+                        badges.push(TableBadge {
+                            label: label.into(),
+                            tone: BadgeTone::Neutral,
+                        });
+                    }
+                }
+                if self.stage == Stage::DayVote
+                    && self
+                        .journal
+                        .last()
+                        .and_then(|r| r.recommendation)
+                        .is_some_and(|(_, target)| target == seat.seat_no)
+                {
+                    badges.push(TableBadge {
+                        label: "警长归票".into(),
+                        tone: BadgeTone::Neutral,
+                    });
+                }
                 if show_roles && self.partner(actor).is_some() {
                     badges.push(TableBadge {
                         label: "情侣".into(),
@@ -357,8 +405,10 @@ impl Board {
                         tone: BadgeTone::Danger,
                     });
                 }
-                if matches!(self.stage, Stage::DayPkSpeech | Stage::DayPkVote)
-                    && self.day.pk_candidates.contains(actor)
+                if matches!(
+                    self.discussion_origin(),
+                    Stage::DayPkSpeech | Stage::DayPkVote
+                ) && self.day.pk_candidates.contains(actor)
                 {
                     badges.push(TableBadge {
                         label: "PK".into(),
@@ -470,6 +520,29 @@ impl Board {
                 summary.push_str(" · 竞选加赛，再平票则无警长")
             }
             Stage::SheriffOrder => summary.push_str(" · 警长选择发言方向，最后总结"),
+            Stage::Raising => summary.push_str(&format!(
+                " · 第 {} 轮同时举手，收齐后按座次排队",
+                self.day.discussion.round
+            )),
+            Stage::Debate => summary.push_str(&format!(
+                " · 第 {} 轮辩论，额外发言剩 {} 次",
+                self.day.discussion.round, self.day.discussion.remaining
+            )),
+            Stage::Reply => {
+                if let Some(q) = &self.day.discussion.question {
+                    summary.push_str(&format!(
+                        " · {} 号质询 {} 号，等待回应",
+                        self.seat_no(&q.asker),
+                        self.seat_no(&q.target)
+                    ));
+                }
+            }
+            Stage::SheriffSummary => summary.push_str(" · 警长可建议放逐目标、仅总结或直接投票"),
+            Stage::DayVote => {
+                if let Some((_, target)) = self.journal.last().and_then(|r| r.recommendation) {
+                    summary.push_str(&format!(" · 警长建议放逐 {target} 号，请独立投票"));
+                }
+            }
             Stage::BadgeTransfer => summary.push_str(" · 等待原警长移交或撕毁警徽"),
             Stage::LastWords => summary.push_str(" · 出局玩家可留遗言或跳过"),
             _ => {}
@@ -581,7 +654,7 @@ impl Board {
                     self.config.allow_wolf_empty_kill.then_some("空刀"),
                 );
                 if role.in_pack() && self.wolf_chat_count(actor) < MAX_WOLF_CHAT {
-                    offers.text("private_chat", "狼队密聊", "team");
+                    offers.text("private_chat", "狼队密聊", "team", MAX_TEXT);
                 }
             }
             Stage::Night if role == Role::Dreamer => {
@@ -682,22 +755,64 @@ impl Board {
                 Some("撕毁警徽"),
             ),
             Stage::LastWords => {
-                offers.text("last_words", "发表遗言", "turn");
+                offers.text("last_words", "发表遗言", "turn", MAX_TEXT);
                 offers.empty("skip_last_words", "跳过遗言");
             }
-            Stage::DaySpeech | Stage::DayPkSpeech | Stage::SheriffSpeech => {
-                offers.text(
-                    "speak",
-                    if self.stage == Stage::SheriffSpeech {
-                        "竞选发言"
+            Stage::Raising => {
+                offers.empty("raise_hand", "我要发言");
+                offers.empty("decline_hand", "本轮不发言");
+                offers.empty("finish_discussion", "今天不再举手");
+            }
+            Stage::DaySpeech
+            | Stage::DayPkSpeech
+            | Stage::SheriffSpeech
+            | Stage::Debate
+            | Stage::Reply
+            | Stage::SheriffSummary => {
+                let limit = self.stage.text_limit();
+                let label = match self.stage {
+                    Stage::SheriffSpeech => "竞选发言",
+                    Stage::DayPkSpeech => "PK 辩护",
+                    Stage::Debate => "辩论发言",
+                    Stage::Reply => "回应质询",
+                    Stage::SheriffSummary => "仅总结",
+                    _ => "发表发言",
+                };
+                offers.text("speak", label, "turn", limit);
+                offers.empty(
+                    "pass_speech",
+                    if self.stage == Stage::SheriffSummary {
+                        "直接投票"
                     } else {
-                        "发表发言"
+                        "过麦"
                     },
-                    "turn",
                 );
-                offers.empty("pass_speech", "过麦");
+                if self.stage == Stage::SheriffSummary {
+                    let targets = self.living().filter(|id| self.can_recommend(id)).collect();
+                    offers.directed(
+                        "recommend",
+                        "归票发言",
+                        "建议放逐对象",
+                        &self.seats,
+                        targets,
+                        limit,
+                    );
+                } else if self.stage.can_question() {
+                    let targets = self
+                        .living()
+                        .filter(|id| self.can_question(actor, id))
+                        .collect();
+                    offers.directed(
+                        "challenge",
+                        "点名质询",
+                        "质询对象",
+                        &self.seats,
+                        targets,
+                        super::discussion::CHALLENGE_LIMIT,
+                    );
+                }
                 if role == Role::Knight
-                    && self.stage == Stage::DaySpeech
+                    && matches!(self.stage, Stage::DaySpeech | Stage::Debate)
                     && self.revealed_knight.is_none()
                 {
                     offers.target(
@@ -805,6 +920,26 @@ impl Board {
                 ));
             }
         }
+        if let Some(info) = private.get("discussion") {
+            let mut left = format!(
+                "质询 {} 次 · 回应 {} 次",
+                info["questions"], info["replies"]
+            );
+            if let Some(n) = info.get("hands_left") {
+                left.push_str(&format!(" · 举手 {n} 次"));
+            }
+            entries.push(entry("议事剩余机会", &left));
+            if let Some(choice) = info["choice"].as_str() {
+                entries.push(entry(
+                    "已提交，等待收齐",
+                    match choice {
+                        "raise" => "我要发言",
+                        "finish" => "今天不再举手",
+                        _ => "本轮不发言",
+                    },
+                ));
+            }
+        }
         if let Some(stay) = private.get("own_declaration").and_then(Value::as_bool) {
             entries.push(entry(
                 "已提交，等待收齐",
@@ -828,7 +963,7 @@ impl Board {
                     entries.push(entry(
                         "白狼王",
                         if self.config.wolf_explode {
-                            "自己的竞选、白天或 PK 发言时可自爆带走一人。目标不能开枪。"
+                            "竞选、首轮、辩论、警长总结或 PK 轮到你时可自爆带人。回应质询时不可用。"
                         } else {
                             "本局禁自爆，无法带人。"
                         },
@@ -886,7 +1021,7 @@ impl Board {
                 if self.revealed_knight.is_some() {
                     "本局已使用决斗。"
                 } else {
-                    "限一次，在常规白天发言时决斗。命中狼牌令其出局并入夜，否则自己出局。"
+                    "限一次，在首轮或举手辩论时决斗。命中狼牌令其出局并入夜，否则自己出局。"
                 },
             )),
             Role::Dreamer => {
@@ -996,11 +1131,30 @@ impl Offers {
         );
     }
 
-    fn text(&mut self, kind: &str, label: &str, channel: &str) {
+    fn text(&mut self, kind: &str, label: &str, channel: &str, limit: usize) {
         self.add(kind, label, json!({
             "type": "object", "x-channel": channel, "additionalProperties": false, "required": ["content"],
-            "properties": {"content": {"title": "发言内容", "type": "string", "minLength": 1, "maxLength": MAX_TEXT}},
+            "properties": {"content": {"title": "发言内容", "type": "string", "minLength": 1, "maxLength": limit}},
         }));
+    }
+
+    // 复合动作由浮条收齐目标和正文。纯发言继续使用宿主聊天框。
+    fn directed(
+        &mut self,
+        kind: &str,
+        label: &str,
+        title: &str,
+        seats: &[PlayerSeatView],
+        ids: Vec<&str>,
+        limit: usize,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        self.target(kind, label, title, seats, ids, None);
+        let schema = &mut self.actions.last_mut().unwrap().payload_schema;
+        schema["required"] = json!(["target_id", "content"]);
+        schema["properties"]["content"] = json!({"title":if kind=="challenge" {"质询内容"} else {"归票理由"},"type":"string","minLength":1,"maxLength":limit});
     }
 
     fn target(

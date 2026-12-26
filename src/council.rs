@@ -13,7 +13,11 @@ impl Board {
             && role.in_pack()
             && matches!(
                 self.stage,
-                Stage::SheriffSpeech | Stage::DaySpeech | Stage::DayPkSpeech
+                Stage::SheriffSpeech
+                    | Stage::DaySpeech
+                    | Stage::Debate
+                    | Stage::SheriffSummary
+                    | Stage::DayPkSpeech
             )
     }
 
@@ -50,6 +54,7 @@ impl Board {
             self.skill_death(id, events);
         }
         self.heartbreak(actor, events);
+        self.clear_floor();
         self.after_deaths(events)
     }
 
@@ -89,6 +94,8 @@ impl Board {
             self.day.speaker_order.drain(..=self.day.speaker_index);
             self.day.speaker_order.retain(|id| self.alive.contains(id));
             self.day.speaker_index = 0;
+        } else {
+            self.clear_floor();
         }
         self.after_deaths(events)
     }
@@ -112,11 +119,7 @@ impl Board {
             if duel.hit {
                 return self.next_night(events);
             }
-            self.stage = if self.day.speaker_index < self.day.speaker_order.len() {
-                Stage::DaySpeech
-            } else {
-                Stage::DayVote
-            };
+            self.resume_discussion();
         } else if self.round == 1 && self.config.sheriff {
             self.stage = Stage::SheriffSignup;
         } else {
@@ -160,7 +163,7 @@ impl Board {
             text: text.map(Into::into),
         });
         if let Some(content) = text {
-            self.day.speeches.push(Speech {
+            self.day.record_speech(Speech {
                 actor_id: actor.into(),
                 content: content.into(),
             });
@@ -321,6 +324,6 @@ impl Board {
         ));
         self.day.speaker_order = order;
         self.day.speaker_index = 0;
-        self.stage = Stage::DaySpeech;
+        self.begin_discussion();
     }
 }

@@ -1,8 +1,10 @@
-/** 只读取公开结果。保留查看中的轮次和滚动位置，倒带到记录之前时恢复跟随。 */
+/** 纪事只读公开结果。议事中的个人剩余额度和举手回执仅来自当前席位的私密投影。 */
 const main = document.querySelector('main')
 const select = document.getElementById('round')
 const record = document.getElementById('record')
 let room, rows = [], seats = [], signature, lastHeight
+const discussion = document.getElementById('discussion')
+let floorKey
 
 function element(tag, text, style = '') {
   const node = document.createElement(tag)
@@ -82,6 +84,10 @@ function render() {
     heartbreak(hit ? target : knight)
     exits(notes)
   }
+  if (row.recommendation) {
+    const [sheriff, target] = row.recommendation
+    record.append(element('p', sheriff + '号警长建议放逐 ' + target + '号', 'result'))
+  }
   row.votes.forEach((ballots, i) => tally(ballots, i ? '第 ' + i + ' 轮 PK' : '放逐票', row.voting_sheriff))
   if (row.taken) {
     record.append(element('p', row.exploded + '号白狼王自爆，带走' + row.taken + '号，当天结束', 'result'))
@@ -101,6 +107,62 @@ function render() {
 }
 select.addEventListener('change', render)
 
+function syncDiscussion(view, seat) {
+  const state = view.public_state
+  const d = state.discussion
+  const own = view.private_state?.discussion
+  const question = d?.asker ? state.dialogue_history?.at(-1)?.content : ''
+  const key = JSON.stringify([room, view.viewer_id, seats, view.round_num, d, own, question, state.sheriff_runoff])
+  if (key === floorKey) return
+  floorKey = key
+  discussion.hidden = !d
+  if (!d) {
+    discussion.replaceChildren()
+    return
+  }
+  const title = {
+    sheriff_speech: state.sheriff_runoff ? '竞选加赛' : '警长竞选',
+    day_speech: '首轮发言', day_pk_speech: 'PK 辩护',
+    raising: '同时举手', debate: '自由辩论', sheriff_summary: '警长归票'
+  }[d.origin]
+  const heading = element('header')
+  heading.append(element('h2', '村庄议事'), element('span', '第 ' + view.round_num + ' 天'))
+  const stage = element('p', title + (d.round ? ' · 第 ' + d.round + ' / ' + d.rounds + ' 轮' : ''), 'stage')
+  const content = [heading, stage]
+  if (d.speaker) {
+    const focus = d.asker
+      ? seat(d.asker) + '号质询　→　' + seat(d.speaker) + '号回应'
+      : seat(d.speaker) + '号' + (d.origin === 'sheriff_summary' ? '警长总结' : '发言中')
+    content.push(element('p', focus, 'focus'))
+    if (question) content.push(element('p', question.replace(/^【质询\d+号】/, ''), 'question'))
+  } else {
+    const receipt = {raise: '已举手', decline: '本轮不发言', finish: '今天不再举手'}[own?.choice]
+    content.push(element('p', own?.finished ? '今天不再举手，仍可回应质询' :
+      receipt ? receipt + '，等待收齐' : '收齐后按发言方向排队', 'focus'))
+  }
+  if (d.queue.length) {
+    const queue = element('div', '', 'queue')
+    queue.append(element('span', '待发言'))
+    for (const id of d.queue) queue.append(element('b', seat(id) + '号'))
+    content.push(queue)
+  }
+  if (d.total) {
+    const meter = document.createElement('progress')
+    meter.setAttribute('aria-label', '额外发言剩余次数')
+    meter.max = d.total
+    meter.value = d.remaining
+    content.push(element('p', '额外发言剩余　' + d.remaining + ' / ' + d.total, 'budget'), meter)
+  }
+  if (own) {
+    const counts = element('div', '', 'counts')
+    for (const [label, value] of [['举手', own.hands_left], ['质询', own.questions], ['回应', own.replies]]) {
+      if (value !== undefined) counts.append(element('span', label + ' ' + value + '/' + own.limit))
+    }
+    content.push(element('p', '我的剩余机会', 'mine'), counts)
+  }
+  discussion.replaceChildren(...content)
+}
+
 function sync(view) {
   const state = view.public_state
   if (room !== view.room_id) select.value = ''
@@ -116,6 +178,7 @@ function sync(view) {
   }
   const rules = state.rules
   const labels = [
+    rules.discussion_mode === 'deep' ? '深度辩论' : '标准辩论',
     rules.sheriff ? '竞选警长' : '无警长',
     rules.wolf_explode ? '可自爆' : '禁自爆',
     { standard: '首夜及放逐遗言', all: '全遗言', off: '无遗言' }[rules.last_words],
@@ -128,6 +191,7 @@ function sync(view) {
   if (rules.cupid_mode === 'free') labels.unshift('自由牵线')
   if (rules.cupid_mode === 'mixed') labels.unshift('必成人狼恋')
   const seat = id => view.players.find(player => player.actor_id === id)?.seat_no
+  syncDiscussion(view, seat)
   const bond = document.getElementById('bond')
   const pair = state.revealed_lovers
   const ending = pair ? pair.map(id => seat(id) + '号').join(' ♥ ') +

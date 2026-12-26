@@ -3,6 +3,16 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "discussion_mode": {
+      "title": "发言模式",
+      "description": "首轮逐席发言，随后同时举手辩论，最后由警长归票。额外额度按首轮开始时存活人数向上取整，供辩论发言和回应共用。竞选和放逐 PK 单独计算。",
+      "type": "string",
+      "oneOf": [
+        { "const": "standard", "title": "标准辩论", "description": "最多 2 轮举手，每人质询、回应各 2 次，额外额度为人数的 1.5 倍。" },
+        { "const": "deep", "title": "深度辩论", "description": "最多 3 轮举手，每人质询、回应各 3 次，额外额度为人数的 2.5 倍。" }
+      ],
+      "default": "standard"
+    },
     "cupid_mode": {
       "title": "丘比特与情侣",
       "description": "替换一名村民。情侣一人出局，另一人殉情。同阵营各按原阵营结算。人狼恋与丘比特组成第三方，需情侣存活且其他阵营全部出局。",
@@ -16,13 +26,13 @@
     },
     "sheriff": {
       "title": "警长竞选",
-      "description": "首日公布死讯并处理遗言后竞选。警长决定白天发言方向并最后总结，放逐与 PK 票计 1.5 票。",
+      "description": "首日公布死讯并处理遗言后竞选。警长决定首轮方向，辩论后可单独归票，放逐与 PK 票计 1.5 票。",
       "type": "boolean",
       "default": true
     },
     "wolf_explode": {
       "title": "允许狼人自爆",
-      "description": "隐狼以外的狼牌可在自己的竞选、白天或 PK 发言时自爆出局，结束当天。关闭后白狼王也不能自爆带人。",
+      "description": "隐狼以外的狼牌可在自己的竞选、首轮、辩论、归票或 PK 发言时自爆出局，结束当天。关闭后白狼王也不能自爆带人。",
       "type": "boolean",
       "default": true
     },
@@ -55,7 +65,7 @@
           { "const": "hunter", "title": "猎人", "description": "出局可开枪带走一人，中毒或殉情时不能开枪。" },
           { "const": "guard", "title": "守卫", "description": "可自守、空守，不可连守。同守同救抵消，不能防毒。" },
           { "const": "idiot", "title": "白痴", "description": "被放逐时翻牌留场，此后可发言，不能投票或被放逐。" },
-          { "const": "knight", "title": "骑士", "description": "限一次，常规白天发言时决斗。命中狼牌令其出局并入夜，否则自己出局。" },
+          { "const": "knight", "title": "骑士", "description": "限一次，首轮或辩论发言时决斗。命中狼牌令其出局并入夜，否则自己出局。" },
           { "const": "dreamer", "title": "摄梦人", "description": "每夜指定一名其他玩家免疫刀毒。连梦同一人或摄梦人当夜出局，梦游者出局。" }
         ]
       }
@@ -136,7 +146,6 @@
     { "title": "白狼王隐狼 · 骑士摄梦", "when": { "players": [10, 16] }, "config": { "custom_roles": true, "extras": ["knight", "dreamer"], "white_wolf_king": true, "hidden_wolf": true, "wolf_explode": true } },
     { "title": "丘比特牵线", "when": { "players": [8, 16] }, "config": { "cupid_mode": "free" } },
     { "title": "人狼恋 · 三方对决", "when": { "players": [8, 16] }, "config": { "cupid_mode": "mixed" } },
-    { "title": "经典简局", "config": { "sheriff": false, "wolf_explode": false, "last_words": "off" } },
     { "title": "预女猎", "when": { "players": [7, 16] }, "config": { "custom_roles": true, "extras": ["hunter"] } },
     { "title": "预女猎白", "when": { "players": [10, 16] }, "config": { "custom_roles": true, "extras": ["hunter", "idiot"] } },
     { "title": "狼王守卫", "when": { "players": [10, 16] }, "config": { "custom_roles": true, "extras": ["hunter", "guard"], "wolf_king": true } },

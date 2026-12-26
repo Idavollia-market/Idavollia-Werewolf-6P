@@ -4,6 +4,7 @@
 //!   1. 核验行动资格和目标，并向非法动作返回可执行的纠错提示。
 //!   2. 结算秘密夜间行动、逐席发言、放逐投票与有上限的平票 PK。
 
+use super::discussion::Hand;
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use plugin_sdk::{PluginRng, abi::*};
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ use super::state::{
     personal,
 };
 
-/// 发言和密聊共用的单条字符上限。
+/// 遗言和密聊共用的单条字符上限。
 pub(super) const MAX_TEXT: usize = 256;
 /// 每名狼人每夜可提交的密聊次数。
 pub(super) const MAX_WOLF_CHAT: usize = 2;
@@ -35,7 +36,8 @@ pub(super) enum Action<'a> {
     Dream(&'a str),
     Farewell(Option<&'a str>),
     Witch { save: bool, poison: Option<&'a str> },
-    Speak(Option<&'a str>),
+    Speak(Option<&'a str>, Option<&'a str>),
+    Hand(Hand),
     Vote(Option<&'a str>),
 }
 
@@ -186,7 +188,9 @@ impl Board {
             {
                 Ok(Action::Explode(Some(self.other(actor, payload)?)))
             }
-            (Stage::DaySpeech, Role::Knight, "knight_duel") if self.revealed_knight.is_none() => {
+            (Stage::DaySpeech | Stage::Debate, Role::Knight, "knight_duel")
+                if self.revealed_knight.is_none() =>
+            {
                 Ok(Action::Duel(self.other(actor, payload)?))
             }
             (Stage::Night, Role::Dreamer, "dream") => {
@@ -240,12 +244,43 @@ impl Board {
                 Role::Witch,
                 "witch_pass" | "witch_save" | "witch_poison" | "witch_save_and_poison",
             ) => self.witch_action(actor, kind, payload),
-            (Stage::DaySpeech | Stage::DayPkSpeech | Stage::SheriffSpeech, _, "speak") => {
-                speech(payload).map(|text| Action::Speak(Some(text)))
-            }
-            (Stage::DaySpeech | Stage::DayPkSpeech | Stage::SheriffSpeech, _, "pass_speech") => {
+            (Stage::Raising, _, "raise_hand" | "decline_hand" | "finish_discussion") => {
                 empty(payload)?;
-                Ok(Action::Speak(None))
+                Ok(Action::Hand(match kind {
+                    "raise_hand" => Hand::Raise,
+                    "decline_hand" => Hand::Decline,
+                    _ => Hand::Finish,
+                }))
+            }
+            (stage, _, "challenge") if stage.can_question() => {
+                let (target, text) = directed(payload, super::discussion::CHALLENGE_LIMIT)?;
+                if !self.can_question(actor, target) {
+                    return Err(Rejection(
+                        "invalid_challenge",
+                        "当前不能质询该玩家",
+                        "请检查候选范围和剩余额度，或选择正常发言。",
+                    ));
+                }
+                Ok(Action::Speak(Some(text), Some(target)))
+            }
+            (Stage::SheriffSummary, _, "recommend") => {
+                let (target, text) = directed(payload, self.stage.text_limit())?;
+                if !self.can_recommend(target) {
+                    return Err(Rejection(
+                        "invalid_recommendation",
+                        "归票对象不可被放逐",
+                        "请选择未翻牌的存活玩家或仅总结。",
+                    ));
+                }
+                Ok(Action::Speak(Some(text), Some(target)))
+            }
+            (stage, _, "speak") if stage.speech_turn() => Ok(Action::Speak(
+                Some(check_text(field(payload, "content")?, stage.text_limit())?),
+                None,
+            )),
+            (stage, _, "pass_speech") if stage.speech_turn() => {
+                empty(payload)?;
+                Ok(Action::Speak(None, None))
             }
             (Stage::DayVote | Stage::DayPkVote, _, "vote") => {
                 let target = self.target(payload)?;
@@ -373,9 +408,13 @@ impl Board {
             Stage::SheriffOrder => ("clockwise", json!({})),
             Stage::BadgeTransfer => ("transfer_badge", json!({"target_id":null})),
             Stage::LastWords => ("skip_last_words", json!({})),
-            Stage::DaySpeech | Stage::DayPkSpeech | Stage::SheriffSpeech => {
-                ("pass_speech", json!({}))
-            }
+            Stage::Raising => ("decline_hand", json!({})),
+            Stage::DaySpeech
+            | Stage::DayPkSpeech
+            | Stage::SheriffSpeech
+            | Stage::Debate
+            | Stage::Reply
+            | Stage::SheriffSummary => ("pass_speech", json!({})),
             Stage::DayVote | Stage::DayPkVote => ("vote", json!({"target_id": null})),
             Stage::Finished => return None,
         };
@@ -497,36 +536,8 @@ impl Board {
                 self.poison &= poison.is_none();
                 self.dawn(save, poison, events)?;
             }
-            Action::Speak(text) => {
-                if let Some(content) = text {
-                    self.day.speeches.push(Speech {
-                        actor_id: actor.into(),
-                        content: content.into(),
-                    });
-                    events.push(event(
-                        "player_spoke",
-                        Some(actor),
-                        json!({"content": content, "phase": self.stage.id()}),
-                        VisibilityScope::Public,
-                    ));
-                } else {
-                    events.push(event(
-                        "speech_passed",
-                        Some(actor),
-                        json!({"phase":self.stage.id()}),
-                        VisibilityScope::Public,
-                    ));
-                }
-                self.day.speaker_index += 1;
-                if self.active_speaker().is_none() {
-                    self.stage = match self.stage {
-                        Stage::SheriffSpeech if self.day.runoff => Stage::SheriffVote,
-                        Stage::SheriffSpeech => Stage::SheriffWithdraw,
-                        Stage::DaySpeech => Stage::DayVote,
-                        _ => Stage::DayPkVote,
-                    };
-                }
-            }
+            Action::Hand(hand) => self.collect_hand(actor, hand, events),
+            Action::Speak(text, target) => self.discuss(actor, text, target, events),
             Action::Vote(target) => {
                 self.day
                     .ballots
@@ -682,7 +693,7 @@ impl Board {
             .filter(|seat| self.alive.contains(&seat.actor_id))
             .map(|seat| seat.actor_id.clone())
             .collect();
-        self.stage = Stage::DaySpeech;
+        self.begin_discussion();
     }
 
     /// 按固定席位生成公开票型，半票作为最小整数单位。
@@ -768,6 +779,7 @@ impl Board {
             }
             [_, _, ..] if self.day.pk_round < self.config.max_pk_rounds => {
                 self.day.pk_round += 1;
+                self.day.discussion = Default::default();
                 self.day.speaker_order.clone_from(&leaders);
                 self.day.speaker_index = 0;
                 self.day.pk_candidates = leaders;
@@ -847,12 +859,34 @@ fn field<'a>(payload: &'a Value, name: &str) -> Result<&'a Value, Rejection> {
 }
 
 fn speech(payload: &Value) -> Result<&str, Rejection> {
-    field(payload, "content")?
+    check_text(field(payload, "content")?, MAX_TEXT)
+}
+
+fn directed(payload: &Value, limit: usize) -> Result<(&str, &str), Rejection> {
+    let err = Rejection(
+        "invalid_payload",
+        "请指定对象并填写发言",
+        "仅提交 target_id 和 content。",
+    );
+    let Some(id) = payload["target_id"].as_str() else {
+        return Err(err);
+    };
+    if !payload
+        .as_object()
+        .is_some_and(|o| o.len() == 2 && o.contains_key("content"))
+    {
+        return Err(err);
+    }
+    Ok((id, check_text(&payload["content"], limit)?))
+}
+
+fn check_text(value: &Value, limit: usize) -> Result<&str, Rejection> {
+    value
         .as_str()
-        .filter(|text| !text.trim().is_empty() && text.chars().count() <= MAX_TEXT)
+        .filter(|text| !text.trim().is_empty() && text.chars().count() <= limit)
         .ok_or(Rejection(
             "invalid_speech",
-            "发言长度须为 1 到 256 字，且不能只有空白",
+            "发言不能为空或超出本阶段字数上限",
             "请提交非空的简短发言。",
         ))
 }

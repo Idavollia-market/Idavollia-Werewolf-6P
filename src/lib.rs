@@ -14,6 +14,7 @@ extern crate std;
 mod actions;
 mod council;
 mod cupid;
+mod discussion;
 mod presentation;
 mod state;
 mod view;
